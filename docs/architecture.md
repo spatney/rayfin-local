@@ -149,13 +149,18 @@ Two rules keep the feature crates independent of each other:
 1. Finds the project (`rayfin/rayfin.yml`) and opens `.rayfin-local/`, creating it on first use.
    `--reset` first deletes the database and stored files.
 2. Finds Node.js 20 or later.
-3. Analyzes `rayfin/data` and `rayfin/storage` with the project's `@microsoft/rayfin-core` (`js/analyze.mjs`), as `rayfin dev db apply` does.
-   The result is cached in `.rayfin-local/cache/analysis.json` while its inputs are unchanged.
-4. Opens `.rayfin-local/db.sqlite` and migrates the entity tables to the model.
-5. Creates the token broker and the auth service.
-6. Binds the backend port and chooses the frontend port.
+3. Binds the backend port and chooses the frontend port.
    Ports set by a flag or `rayfin-local.toml` must be free; remembered and default ports move to the next free one.
-7. Analyzes the SQL connectors' entities in `rayfin/connectors` (cached in `.rayfin-local/cache/connectors-analysis.json`), builds the router, starts the functions and the frontend, waits for the backend's health route, and prints the banner.
+4. Opens `.rayfin-local/db.sqlite`, and creates the token broker and the auth service.
+5. Starts three things at once, and stops the others when one fails:
+   - Analyzes `rayfin/data` and `rayfin/storage` with the project's `@microsoft/rayfin-core` (`js/analyze.mjs`), as `rayfin dev db apply` does, and migrates the entity tables to the model.
+     The analysis is cached in `.rayfin-local/cache/analysis.json` while its inputs are unchanged.
+     Then it analyzes the SQL connectors' entities in `rayfin/connectors` (cached in `.rayfin-local/cache/connectors-analysis.json`).
+   - Builds the functions and starts their host.
+   - Starts the Vite dev server, or with `--static` builds the app.
+
+   Their events still come in the documented order: the functions' wait for `schema` (`events::EventGate`), and `vite` for the backend.
+6. Builds the router, waits for the backend's health route, reports the dev server and prints the banner.
 
 ### While running
 
@@ -346,9 +351,11 @@ With `--reuse-build`, an output folder that already holds it is served as it is,
 - **Metadata.** `@microsoft/fabric-user-data-functions` registers functions from `runtimemetadata.json` in the package folder, which lists each `udf.func(...)` with its parameters and the audiences of its `RayfinContext` annotation.
   `js/udf-metadata.mjs` regenerates it with the package's own TypeScript type checker when the sources change, byte for byte as the Rayfin CLI writes it, and only writes it when its content changes.
 - **Types.** `src/types.ts` (the `AppFunctionsSchema` that types `client.functions.<name>.invoke(...)` in the frontend) and `src/secrets.generated.ts` (the secret names that type `ctx.Secrets`) are regenerated after the first build, after each source change and when the secrets change, as `rayfin dev` regenerates them.
+  After the first build, that happens in the background once the host has loaded `runtimemetadata.json`: nothing waits for the types.
   As in `rayfin dev`, `src/secrets.generated.ts` is also regenerated before the first build, which fails on handlers that read `ctx.Secrets.<NAME>` without it.
   `js/functions-types.mjs` runs the project's own Rayfin CLI's `generateFunctionsTypes`, whose output depends on the CLI's version, and puts `runtimemetadata.json` back as rayfin-local wrote it (the 2.0 CLI writes schema 3.0).
   A failure leaves the files as they were, and is reported (`typesError` on the `functions` event, a `functions-types-failed` warning) until a generation succeeds.
+  A generation that would change nothing is skipped: stamps in `.rayfin-local/cache` (`functions-types.stamp.json`, `functions-secrets.stamp.json`) remember what the last one read (the CLI, `rayfin/rayfin.yml` and `rayfin/.env`, the sources and the installed packages) and what the files held after it.
 - **Host.** `node function-host.mjs --entry <main>` runs in the functions folder, with the package's `local.settings.json` `Values` in its environment.
   It provides `@azure/functions-core`, the module the worker injects, then imports the package's entry point, so the app's own `@azure/functions` and `@microsoft/fabric-user-data-functions` register the functions.
   It announces `@@rayfin-local:ready {"port":N}` (or `load-error`) on stdout, and takes requests on `127.0.0.1:<port>`: one TCP connection per request, one JSON line each way (`describe`, `invoke`, `shutdown`), each carrying a per-process secret.

@@ -81,6 +81,53 @@ pub struct ServeContext<'a> {
 impl ServeContext<'_> {
     /// Who a request's bearer token belongs to.
     pub fn callers(&self) -> Arc<dyn CallerResolver> {
+        self.base().callers()
+    }
+
+    /// The developer's Azure tokens.
+    pub fn tokens(&self) -> Arc<dyn TokenSource> {
+        self.base().tokens()
+    }
+
+    /// What the services that don't need the app model start from.
+    pub fn base(&self) -> BaseContext<'_> {
+        BaseContext {
+            project: self.project,
+            state: self.state,
+            node: self.node,
+            auth: self.auth,
+            broker: self.broker,
+            options: self.options,
+            host: self.host,
+            api_origin: self.api_origin,
+            frontend_port: self.frontend_port,
+            sign_in_secret: self.sign_in_secret,
+        }
+    }
+}
+
+/// What the functions and the app's frontend are started from: [`ServeContext`] without the app
+/// model and what depends on it, so that they start while the entities are analyzed.
+pub struct BaseContext<'a> {
+    pub project: &'a Project,
+    pub state: &'a LocalState,
+    pub node: &'a NodeRuntime,
+    pub auth: &'a Arc<AuthService>,
+    pub broker: &'a Arc<TokenBroker>,
+    pub options: &'a ServeOptions,
+    /// The interface the backend listens on.
+    pub host: &'a str,
+    /// Where the backend is reached, such as `http://localhost:7171`.
+    pub api_origin: &'a str,
+    /// The dev server's port (`None` with `--no-frontend` or `--static`).
+    pub frontend_port: Option<u16>,
+    /// The run's secret for automatic sign-in, which the dev server sends the backend.
+    pub sign_in_secret: &'a str,
+}
+
+impl BaseContext<'_> {
+    /// Who a request's bearer token belongs to.
+    pub fn callers(&self) -> Arc<dyn CallerResolver> {
         self.auth.clone()
     }
 
@@ -448,11 +495,13 @@ impl FunctionsSlot {
 }
 
 /// Builds the functions and starts their host with `secrets` (`None` with `--no-functions` or
-/// when `services.functions` is off). A failed build still starts: invocations answer 503 until
-/// a fixed build is seen. The caller stops the service ([`FunctionsSlot::stop`]).
+/// when `services.functions` is off), their `functions` events (and the warnings that go with
+/// them) going to `emit`. A failed build still starts: invocations answer 503 until a fixed build
+/// is seen. The caller stops the service ([`FunctionsSlot::stop`]).
 pub async fn start_functions(
-    ctx: &ServeContext<'_>,
+    ctx: &BaseContext<'_>,
     secrets: &SecretValues,
+    emit: impl Fn(Event) + Send + 'static,
 ) -> anyhow::Result<Option<Arc<FunctionsService>>> {
     let functions = &ctx.project.config().services.functions;
     if ctx.options.no_functions || !functions.enabled {
@@ -480,7 +529,7 @@ pub async fn start_functions(
         .inspect
         .or(ctx.project.local_config().functions.inspect_port);
     config.sink = ui::functions_sink();
-    let reports = Arc::new(Mutex::new(FunctionsEvents::new(events::emit)));
+    let reports = Arc::new(Mutex::new(FunctionsEvents::new(emit)));
     config.on_state = Some(Arc::new({
         let reports = Arc::clone(&reports);
         move |state: &FunctionsState| lock(&reports).state(state)
@@ -676,7 +725,7 @@ pub struct SecretValues {
 
 impl SecretValues {
     /// Reads them now.
-    pub fn read(ctx: &ServeContext<'_>) -> Self {
+    pub fn read(ctx: &BaseContext<'_>) -> Self {
         let functions_dir = ctx.project.functions_dir();
         let settings =
             rl_functions::host::local_settings_values(functions_dir).unwrap_or_else(|err| {
@@ -711,7 +760,7 @@ impl SecretValues {
     }
 
     /// Tells about each declared secret without a local value (`secret-missing`).
-    pub fn warn_missing(&self, ctx: &ServeContext<'_>) {
+    pub fn warn_missing(&self, ctx: &BaseContext<'_>) {
         let settings_file = ctx.project.functions_dir().join("local.settings.json");
         let settings_file = settings_file
             .strip_prefix(ctx.project.root())
@@ -760,7 +809,7 @@ fn resolve_secrets<'a>(
 }
 
 /// What points the app's frontend at this backend.
-fn rayfin_env(ctx: &ServeContext<'_>) -> RayfinEnv {
+fn rayfin_env(ctx: &BaseContext<'_>) -> RayfinEnv {
     let data = ctx.state.data();
     let public = ctx.project.env().public_env();
     RayfinEnv {
@@ -777,9 +826,60 @@ fn rayfin_env(ctx: &ServeContext<'_>) -> RayfinEnv {
     }
 }
 
+/// The app's frontend, as [`start_frontend`] started it.
+pub enum Frontend {
+    /// None runs (`--no-frontend`).
+    None,
+    /// The app built for `--static`, which the backend serves.
+    Static(StaticSite),
+    /// The Vite dev server, listening; [`announce_dev_server`] reports it.
+    DevServer(Box<StartedDevServer>),
+}
+
+/// The app's Vite dev server, listening but not yet reported. Dropping it stops Vite.
+pub struct StartedDevServer {
+    server: DevServer,
+    launch: ViteLaunch,
+}
+
+/// Starts the app's frontend: with `--static`, builds the app ([`static_site`]); else the Vite dev
+/// server, which listens when this returns.
+pub async fn start_frontend(ctx: &BaseContext<'_>) -> anyhow::Result<Frontend> {
+    if let Some(site) = static_site(ctx).await? {
+        return Ok(Frontend::Static(site));
+    }
+    let Some(port) = ctx.frontend_port else {
+        return Ok(Frontend::None);
+    };
+    let launch = ViteLaunch {
+        node: ctx.node.clone(),
+        frontend_dir: ctx.project.frontend_dir().to_path_buf(),
+        cache_dir: ctx.state.cache_dir(),
+        host: dev_server_host(ctx.host).to_owned(),
+        backend_origin: ctx.api_origin.to_owned(),
+        env: rl_frontend::frontend_env(&rayfin_env(ctx)),
+        sign_in_secret: ctx.sign_in_secret.to_owned(),
+    };
+    let server = DevServer::start(launch.config(port))
+        .await
+        .context("Could not start the app's Vite dev server")
+        .inspect_err(|err| {
+            events::emit(Event::Vite(Vite {
+                state: ViteState::Failed,
+                url: None,
+                version: None,
+                message: Some(ui::error_lines(err).join("\n")),
+            }));
+        })?;
+    Ok(Frontend::DevServer(Box::new(StartedDevServer {
+        server,
+        launch,
+    })))
+}
+
 /// With `--static`: builds the app (`services.staticHosting.buildCommand`) for the backend to
 /// serve, or with `--reuse-build` serves its existing build when there is one.
-pub async fn static_site(ctx: &ServeContext<'_>) -> anyhow::Result<Option<StaticSite>> {
+async fn static_site(ctx: &BaseContext<'_>) -> anyhow::Result<Option<StaticSite>> {
     if !ctx.options.static_build {
         return Ok(None);
     }
@@ -817,35 +917,15 @@ async fn app_build(config: StaticBuildConfig, reuse: bool) -> anyhow::Result<Pat
     Ok(root)
 }
 
-/// Starts the app's Vite dev server; returns its URL. When Vite exits on its own it is started
-/// again on the same port ([`supervise_dev_server`]); the backend keeps running meanwhile.
-pub async fn start_frontend(
-    ctx: &ServeContext<'_>,
+/// Reports the started Vite dev server (`vite` `ready`) and supervises it until `hooks` run:
+/// when Vite exits on its own it is started again on the same port ([`supervise_dev_server`]);
+/// the backend keeps running meanwhile. Returns its URL.
+pub fn announce_dev_server(
+    started: Box<StartedDevServer>,
+    api_origin: &str,
     hooks: &mut StopHooks,
-) -> anyhow::Result<Option<String>> {
-    let Some(port) = ctx.frontend_port else {
-        return Ok(None);
-    };
-    let launch = ViteLaunch {
-        node: ctx.node.clone(),
-        frontend_dir: ctx.project.frontend_dir().to_path_buf(),
-        cache_dir: ctx.state.cache_dir(),
-        host: dev_server_host(ctx.host).to_owned(),
-        backend_origin: ctx.api_origin.to_owned(),
-        env: rl_frontend::frontend_env(&rayfin_env(ctx)),
-        sign_in_secret: ctx.sign_in_secret.to_owned(),
-    };
-    let server = DevServer::start(launch.config(port))
-        .await
-        .context("Could not start the app's Vite dev server")
-        .inspect_err(|err| {
-            events::emit(Event::Vite(Vite {
-                state: ViteState::Failed,
-                url: None,
-                version: None,
-                message: Some(ui::error_lines(err).join("\n")),
-            }));
-        })?;
+) -> String {
+    let StartedDevServer { server, launch } = *started;
     ui::step(format_args!(
         "Vite {} dev server on {}",
         server.vite_version(),
@@ -864,14 +944,14 @@ pub async fn start_frontend(
         server,
         stopped,
         launch,
-        ctx.api_origin.to_owned(),
+        api_origin.to_owned(),
         ready,
     ));
     hooks.add("the Vite dev server", move || async move {
         let _ = stop.send(());
         let _ = supervisor.await;
     });
-    Ok(Some(url))
+    url
 }
 
 /// How the app's Vite dev server starts: the first time, and again after it stopped.

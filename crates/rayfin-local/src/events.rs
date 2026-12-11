@@ -653,6 +653,45 @@ pub fn finish(stopped: Stopped) {
     publish(&Event::Stopped(stopped), true);
 }
 
+/// Holds events back until it opens, then passes them on in order, and those that come after
+/// at once: a start emits the `functions` events after `schema`, though the functions start
+/// alongside the analysis. Cheap to clone.
+#[derive(Clone)]
+pub struct EventGate(Arc<Gate>);
+
+struct Gate {
+    target: Box<dyn Fn(Event) + Send + Sync>,
+    /// The events held while the gate is closed.
+    held: Mutex<Option<Vec<Event>>>,
+}
+
+impl EventGate {
+    /// A closed gate in front of `target`, such as [`emit`].
+    pub fn closed(target: impl Fn(Event) + Send + Sync + 'static) -> Self {
+        Self(Arc::new(Gate {
+            target: Box::new(target),
+            held: Mutex::new(Some(Vec::new())),
+        }))
+    }
+
+    pub fn emit(&self, event: Event) {
+        let mut held = lock(&self.0.held);
+        match held.as_mut() {
+            Some(held) => held.push(event),
+            // Under the lock, so that it can't overtake the events `open` passes on.
+            None => (self.0.target)(event),
+        }
+    }
+
+    /// Passes on the events held, and from now on each event at once.
+    pub fn open(&self) {
+        let mut held = lock(&self.0.held);
+        for event in held.take().unwrap_or_default() {
+            (self.0.target)(event);
+        }
+    }
+}
+
 fn publish(event: &Event, last: bool) {
     if OUTPUT.get().is_some() || LiveState::keeps(event) {
         record(event, &event.to_json(&now()), last);
@@ -1091,6 +1130,30 @@ mod tests {
         output.write(&json!({ "type": "log" }), false);
         let text = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
         assert_eq!(text, "{\"type\":\"log\"}\n{\"type\":\"stopped\"}\n");
+    }
+
+    #[test]
+    fn a_gate_holds_events_until_it_opens() {
+        let passed = Arc::new(Mutex::new(Vec::new()));
+        let gate = EventGate::closed({
+            let passed = Arc::clone(&passed);
+            move |event| passed.lock().unwrap().push(line(event)["state"].clone())
+        });
+        let functions = |state| {
+            Event::Functions(Functions {
+                state,
+                names: Vec::new(),
+                errors: Vec::new(),
+                message: None,
+                types_error: None,
+            })
+        };
+        gate.emit(functions(FunctionsStatus::Building));
+        gate.emit(functions(FunctionsStatus::Ready));
+        assert!(passed.lock().unwrap().is_empty());
+        gate.open();
+        gate.emit(functions(FunctionsStatus::Failed));
+        assert_eq!(*passed.lock().unwrap(), ["building", "ready", "failed"]);
     }
 
     #[test]

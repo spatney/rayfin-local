@@ -47,8 +47,9 @@ random one, for the control API. The explorer suite uses your real tokens
 ## How it works
 
 - **One `serve` per suite** (`support/serve.ts`), started on free ports with `--reset`, so every
-  run starts from an empty database. It is ready once `GET <api>/.rayfin-local/health` and the
-  frontend URL from the startup banner answer. Stopping kills the process tree
+  run starts from an empty database. It is ready once it printed the startup banner and
+  `GET <api>/.rayfin-local/health` and the banner's frontend URL answer (the dev server starts
+  alongside the backend, so it may answer sooner). Stopping kills the process tree
   (`taskkill /T /F` on Windows) and checks that both ports are free again.
 - **Suites start in the Playwright runner** (`support/suites.ts`), on the first test that needs
   them, and stop in the global teardown. So they survive Playwright replacing its worker after a

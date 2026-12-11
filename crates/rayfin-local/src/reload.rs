@@ -1165,8 +1165,10 @@ impl Reloader {
         }
         let (started, secrets) = {
             let ctx = self.ctx();
-            let secrets = SecretValues::read(&ctx);
-            (integrations::start_functions(&ctx, &secrets).await, secrets)
+            let base = ctx.base();
+            let secrets = SecretValues::read(&base);
+            let started = integrations::start_functions(&base, &secrets, events::emit).await;
+            (started, secrets)
         };
         match started {
             Ok(Some(service)) => {
@@ -1187,13 +1189,13 @@ impl Reloader {
     /// Reads the secret values again; when they changed, restarts only the function host, with
     /// them.
     async fn reload_secrets(&mut self, update: &mut Update) {
-        let secrets = SecretValues::read(&self.ctx());
+        let secrets = SecretValues::read(&self.ctx().base());
         if secrets == self.live.features.secrets {
             return;
         }
         update.apply("secrets");
         if let Some(service) = self.live.features.functions.get() {
-            secrets.warn_missing(&self.ctx());
+            secrets.warn_missing(&self.ctx().base());
             ui::status("Restarting the function host with the new secret values…");
             service.restart_host(secrets.declared.clone()).await;
         }

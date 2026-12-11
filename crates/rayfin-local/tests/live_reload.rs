@@ -464,6 +464,23 @@ fn replaced(pid: u32, text: &str, previous: u32) -> u32 {
     }
 }
 
+/// Waits until the file at `path` contains `text`.
+fn contains_eventually(path: &Path, text: &str) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let content = std::fs::read_to_string(path).unwrap_or_default();
+        if content.contains(text) {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{} never contained {text:?}:\n{content}",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
 /// Kills process `pid` (and the processes it started) at once.
 fn kill(pid: u32) {
     let status = if cfg!(windows) {
@@ -738,9 +755,11 @@ fn the_generated_types_follow_the_functions_and_their_secrets() {
             .unwrap()
             .contains("    STARTUP_SECRET: string;")
     );
-    assert!(std::fs::read_to_string(&types).unwrap().contains(
-        "  hasStartupSecret: {\n    input: Record<string, never>;\n    output: boolean;\n  };"
-    ));
+    // The types follow once the functions run: `ready` doesn't wait for them.
+    contains_eventually(
+        &types,
+        "  hasStartupSecret: {\n    input: Record<string, never>;\n    output: boolean;\n  };",
+    );
 
     add_function(
         "\nudf.func('shout', async (text: string): Promise<string> => text.toUpperCase(), []);\n",
@@ -761,14 +780,16 @@ fn the_generated_types_follow_the_functions_and_their_secrets() {
     app.edit_config(&[("secrets:\n", "secrets:\n  - name: SHOUT_SECRET\n")]);
     let changed = serve.next("config-changed");
     assert_eq!(changed["what"], json!(["secrets"]), "{changed}");
-    serve.until("the restarted host", STEP, |event| {
-        event["type"] == "functions" && event["state"] == "ready"
-    });
+    serve.next("ready");
+    // The host restarted with the new values before the change was reported.
+    let restarted = serve.seen_since(from, "functions");
     assert!(
-        serve
-            .seen_since(from, "functions")
-            .iter()
-            .all(|event| event["typesError"].is_null()),
+        restarted.iter().any(|event| event["state"] == "ready"),
+        "{}",
+        serve.report()
+    );
+    assert!(
+        restarted.iter().all(|event| event["typesError"].is_null()),
         "{}",
         serve.report()
     );

@@ -387,8 +387,17 @@ pub(crate) fn is_ignored_source_dir(name: &str) -> bool {
 }
 
 fn newest_input(functions_dir: &Path) -> Option<SystemTime> {
+    newest_input_except(functions_dir, &[])
+}
+
+/// The modification time of the newest input of the functions' metadata and generated types,
+/// leaving out the files in `skipped` (those a generation writes).
+pub(crate) fn newest_input_except(functions_dir: &Path, skipped: &[PathBuf]) -> Option<SystemTime> {
     let mut newest = None;
     let mut consider = |path: &Path| {
+        if skipped.iter().any(|skip| skip == path) {
+            return;
+        }
         if let Ok(modified) = fs::metadata(path).and_then(|meta| meta.modified()) {
             newest = newest.max(Some(modified));
         }

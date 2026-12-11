@@ -113,8 +113,8 @@ The database was brought up to date with the model, or wasn't.
 `state` is `building`, `ready`, `failed` (with the build's `errors`, one string per compiler message, and the previous build keeps serving if there was one) or `off` (with the reason in `message`).
 With `failed`, `names` lists the functions that still run: those of the previous build, or of output the compiler emitted despite the errors (`tsc` does), which is loaded but stays `failed` until a build succeeds.
 `typesError` says why the functions' generated types could not be regenerated, or is `null` while they are current.
-These are `src/types.ts`, whose `AppFunctionsSchema` types the app's calls to its functions, and `src/secrets.generated.ts`, which types `ctx.Secrets`; rayfin-local regenerates them with the project's Rayfin CLI when the functions start, after each change to the functions' sources and when the secrets change, as `rayfin dev` does.
-When a generation's outcome changes, the last `functions` event comes again with the new `typesError` (unless it is `building`: its outcome carries it).
+These are `src/types.ts`, whose `AppFunctionsSchema` types the app's calls to its functions, and `src/secrets.generated.ts`, which types `ctx.Secrets`; rayfin-local regenerates them with the project's Rayfin CLI when the functions start (once they run: nothing waits for them), after each change to the functions' sources and when the secrets change, as `rayfin dev` does.
+When a generation's outcome changes, the last `functions` event comes again with the new `typesError` (unless it is `building`: its outcome carries it); at start, that can come after `vite` and `ready`.
 `serve` starts without a `functions` event when the service is off (`--no-functions`, or `services.functions` disabled in `rayfin.yml`).
 Turning `services.functions` off while serving emits `off`; turning it on emits `building`, then `ready` or `failed`.
 New secret values restart the function host, which then emits `ready` again.

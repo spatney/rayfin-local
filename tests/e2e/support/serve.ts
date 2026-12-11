@@ -198,6 +198,11 @@ export class ServeProcess {
       }
       const banner = parseBanner(this.output());
       if (banner.api) this.info.apiUrl = banner.api.replace(/\/+$/, '');
+      // serve prints the banner once everything started; the dev server may answer sooner.
+      if (!banner.printed) {
+        await sleep(250);
+        continue;
+      }
       if (!apiReady) apiReady = await answers(`${this.info.apiUrl}/.rayfin-local/health`);
       if (apiReady && !wantFrontend) return;
       if (apiReady) {
@@ -226,13 +231,13 @@ export class ServeProcess {
   }
 }
 
-/** The `API` and `App` (formerly `Frontend`) lines of the startup banner. */
-export function parseBanner(output: string): { api?: string; frontend?: string } {
+/** Whether the startup banner is printed, and its `API` and `App` (formerly `Frontend`) lines. */
+export function parseBanner(output: string): { printed: boolean; api?: string; frontend?: string } {
   const start = output.search(/is running locally/);
   const banner = start >= 0 ? output.slice(start) : '';
   const api = /^\s*API\s+(https?:\/\/\S+)\s*$/m.exec(banner)?.[1];
   const frontend = /^\s*(?:App|Frontend)\s+(.+?)\s*$/m.exec(banner)?.[1];
-  return { api, frontend };
+  return { printed: start >= 0, api, frontend };
 }
 
 async function answers(url: string): Promise<boolean> {

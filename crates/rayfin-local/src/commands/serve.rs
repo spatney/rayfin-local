@@ -19,6 +19,7 @@ use ring::rand::{SecureRandom as _, SystemRandom};
 use rl_auth::{AuthService, AuthSettings, SignInAs as Identity};
 use rl_connectors::SqlConnectorModel;
 use rl_db::Db;
+use rl_functions::FunctionsService;
 use rl_model::AppModel;
 use rl_project::{LocalState, Project, ServeInfo, ServeLock};
 use rl_server::{RouterHandle, ServerConfig, StaticSite};
@@ -32,11 +33,11 @@ use crate::analysis;
 use crate::control;
 use crate::errors::{HostError, WithCode, coded};
 use crate::events::{
-    self, Analysis, AuthFeature, ConnectorFeature, DataFeature, ErrorCode, Event, FunctionsFeature,
-    ProjectInfo, Ready, Schema, Sdk, SignInAs, Starting, StopReason, Stopped, StorageFeature,
-    WarningCode,
+    self, Analysis, AuthFeature, ConnectorFeature, DataFeature, ErrorCode, Event, EventGate,
+    FunctionsFeature, ProjectInfo, Ready, Schema, Sdk, SignInAs, Starting, StopReason, Stopped,
+    StorageFeature, WarningCode,
 };
-use crate::integrations::{self, FunctionsSlot, SecretValues, ServeContext};
+use crate::integrations::{self, BaseContext, Frontend, FunctionsSlot, SecretValues, ServeContext};
 use crate::ports::{self, DEFAULT_API_PORT, PortRequest};
 use crate::reload;
 use crate::seed;
@@ -189,15 +190,12 @@ async fn start(
     let (mut state, serve_lock) = open_state(&project, options.reset)?;
     running.lock = Some(serve_lock);
     let node = super::find_node().await?;
-    let analyzed = analysis::analyze(&project, &state, &node, options.verbose).await;
-    events::emit(Event::Analysis(Analysis::of(
-        &project,
-        analyzed.as_ref().map(|(model, _)| model),
-    )));
-    let (model, model_stamp) = analyzed.with_code(ErrorCode::AnalysisFailed)?;
-    check_anonymous_access(&project, &model).with_code(ErrorCode::AnalysisFailed)?;
-    let model = Arc::new(model);
-    let db = open_database(&project, &state, &model, options.force_schema).await?;
+    let host = listen_host(&project, options);
+    // The ports first: the functions and the frontend start with the backend's URL. It listens
+    // from now on, so a page that reloads meanwhile waits for it rather than fail to connect.
+    let bound = bind_ports(&project, &mut state, options, &host).await?;
+    let api_origin = format!("http://{}:{}", origin_host(&host), bound.api_port);
+    let db = open_database(&state)?;
     let broker = Arc::new(
         integrations::token_broker(
             &project,
@@ -208,13 +206,35 @@ async fn start(
         )
         .with_code(ErrorCode::ConfigInvalid)?,
     );
-    let host = listen_host(&project, options);
     let sign_in_secret = new_secret()?;
     let (auth, auth_settings) =
         start_auth(&project, &state, &db, &host, &broker, &sign_in_secret).await?;
     auth.set_sign_in_as(sign_in_identity(&project, options));
-    let bound = bind_ports(&project, &mut state, options, &host).await?;
-    let api_origin = format!("http://{}:{}", origin_host(&host), bound.api_port);
+    let base = BaseContext {
+        project: &project,
+        state: &state,
+        node: &node,
+        auth: &auth,
+        broker: &broker,
+        options,
+        host: &host,
+        api_origin: &api_origin,
+        frontend_port: bound.frontend_port,
+        sign_in_secret: &sign_in_secret,
+    };
+    // The functions and the frontend start while the entities are analyzed; their events still
+    // follow `analysis` and `schema`. The first failure stops the others.
+    let functions_events = EventGate::closed(events::emit);
+    let (prepared, (functions, secrets), frontend) = tokio::try_join!(
+        prepare_model(&base, &db, &functions_events),
+        start_functions(&base, &functions_events),
+        integrations::start_frontend(&base),
+    )?;
+    let Prepared {
+        model,
+        model_stamp,
+        connector_models,
+    } = prepared;
     let data_api = integrations::data_api(&project, &db, &model, auth.clone());
     // Live reload applies `rayfin.yml`, the entities, the connectors and the secret values on
     // demand through `reload` (the control API's `POST /reload`), once `reload_requests` is
@@ -239,14 +259,76 @@ async fn start(
         control_token: control_token.as_deref(),
         reload,
     };
+    let started = Started {
+        functions,
+        secrets,
+        connector_models,
+        frontend,
+    };
     serve_until_stopped(
         &ctx,
         bound.listeners,
         &auth_settings,
         running,
         reload_requests,
+        started,
     )
     .await
+}
+
+/// What the services that need the app model are built from.
+struct Prepared {
+    model: Arc<AppModel>,
+    model_stamp: analysis::SourcesStamp,
+    /// The SQL connectors' entities.
+    connector_models: HashMap<String, SqlConnectorModel>,
+}
+
+/// Analyzes the entities and brings the database up to date with them, reporting both; then
+/// `functions_events` opens, and the SQL connectors' entities are analyzed.
+async fn prepare_model(
+    base: &BaseContext<'_>,
+    db: &Db,
+    functions_events: &EventGate,
+) -> anyhow::Result<Prepared> {
+    let (project, state, node, options) = (base.project, base.state, base.node, base.options);
+    let analyzed = analysis::analyze(project, state, node, options.verbose).await;
+    events::emit(Event::Analysis(Analysis::of(
+        project,
+        analyzed.as_ref().map(|(model, _)| model),
+    )));
+    let (model, model_stamp) = analyzed.with_code(ErrorCode::AnalysisFailed)?;
+    check_anonymous_access(project, &model).with_code(ErrorCode::AnalysisFailed)?;
+    apply_schema(project, db, &model, options.force_schema).await?;
+    functions_events.open();
+    let connector_models = crate::connectors::analyze(project, state, node, options.verbose).await;
+    integrations::warn_unsupported_connectors(&project.config().connectors);
+    Ok(Prepared {
+        model: Arc::new(model),
+        model_stamp,
+        connector_models,
+    })
+}
+
+/// Starts the functions with the secret values read now; their events go through `events`.
+async fn start_functions(
+    base: &BaseContext<'_>,
+    events: &EventGate,
+) -> anyhow::Result<(Option<Arc<FunctionsService>>, SecretValues)> {
+    let secrets = SecretValues::read(base);
+    let events = events.clone();
+    let functions =
+        integrations::start_functions(base, &secrets, move |event| events.emit(event)).await?;
+    Ok((functions, secrets))
+}
+
+/// What started while the entities were analyzed, and the SQL connectors' entities.
+struct Started {
+    functions: Option<Arc<FunctionsService>>,
+    /// The secret values the functions run with.
+    secrets: SecretValues,
+    connector_models: HashMap<String, SqlConnectorModel>,
+    frontend: Frontend,
 }
 
 /// `RAYFIN_LOCAL_CONTROL_TOKEN` as `serve` started ([`take_control_token`]).
@@ -380,15 +462,10 @@ fn file_name(path: &Path) -> String {
     )
 }
 
-/// The project database, with entity tables matching the model (when `services.data` is on).
-async fn open_database(
-    project: &Project,
-    state: &LocalState,
-    model: &AppModel,
-    force: bool,
-) -> anyhow::Result<Db> {
+/// The project database.
+fn open_database(state: &LocalState) -> anyhow::Result<Db> {
     let path = state.db_path();
-    let db = Db::open(&path)
+    Db::open(&path)
         .with_context(|| {
             format!(
                 "Could not open the database {}. Close any program that has it open, or start \
@@ -396,14 +473,24 @@ async fn open_database(
                 path.display()
             )
         })
-        .inspect_err(|err| events::emit(Event::Schema(Schema::failed(err, false))))?;
+        .inspect_err(|err| events::emit(Event::Schema(Schema::failed(err, false))))
+}
+
+/// Brings the entity tables up to date with the model when `services.data` is on, and reports it
+/// (`schema`).
+async fn apply_schema(
+    project: &Project,
+    db: &Db,
+    model: &AppModel,
+    force: bool,
+) -> anyhow::Result<()> {
     // With the data service off, the existing tables are left alone rather than dropped.
     if project.config().services.data.enabled {
-        integrations::apply_schema(&db, model, force).await?;
+        integrations::apply_schema(db, model, force).await
     } else {
         events::emit(Event::Schema(Schema::unchanged(false)));
+        Ok(())
     }
-    Ok(db)
 }
 
 /// `--host`, else `[server] host`, else loopback.
@@ -597,23 +684,44 @@ impl Running {
     }
 }
 
-/// Starts the backend and the frontend, shows the banner (`ready` with `--json`), starts live
-/// reload (serving `reload_requests`), and serves until Ctrl+C (without `--json`) or until the
-/// backend stops on its own. Returns an error if anything fails to start.
+/// Serves the backend with the services `started`, reports the frontend, shows the banner (`ready`
+/// with `--json`), starts live reload (serving `reload_requests`), and serves until Ctrl+C
+/// (without `--json`) or until the backend stops on its own. Returns an error if anything fails
+/// to start.
 async fn serve_until_stopped(
     ctx: &ServeContext<'_>,
     listeners: Vec<TcpListener>,
     auth_settings: &AuthSettings,
     running: &mut Running,
     reload_requests: reload::Requests,
+    started: Started,
 ) -> anyhow::Result<Outcome> {
-    let static_site = integrations::static_site(ctx).await?;
-    let serves_static = static_site.is_some();
-    let features = start_features(ctx).await?;
-    let functions = features.functions.clone();
-    running.hooks.add("the function host", move || async move {
-        functions.stop().await;
+    let Started {
+        functions,
+        secrets,
+        connector_models,
+        frontend,
+    } = started;
+    let functions = FunctionsSlot::new(functions);
+    running.hooks.add("the function host", {
+        let functions = functions.clone();
+        move || async move {
+            functions.stop().await;
+        }
     });
+    let (static_site, dev_server) = match frontend {
+        Frontend::None => (None, None),
+        Frontend::Static(site) => (Some(site), None),
+        Frontend::DevServer(server) => (None, Some(server)),
+    };
+    let serves_static = static_site.is_some();
+    let features = Features {
+        connectors: integrations::connectors_router(ctx, connector_models.clone()),
+        connector_models,
+        storage: integrations::storage_router(ctx).await?,
+        functions,
+        secrets,
+    };
     // Live reload replaces the router; the listeners stay.
     let router = RouterHandle::new(rl_server::build_router(
         server_config(ctx, static_site.clone()),
@@ -640,7 +748,9 @@ async fn serve_until_stopped(
         load_seed(ctx).await;
     }
 
-    let frontend_url = integrations::start_frontend(ctx, &mut running.hooks).await?;
+    let frontend_url = dev_server.map(|server| {
+        integrations::announce_dev_server(server, ctx.api_origin, &mut running.hooks)
+    });
     let app_url = if serves_static {
         Some(ctx.api_origin.to_owned())
     } else {
@@ -832,24 +942,6 @@ fn control_router(ctx: &ServeContext<'_>, token: &str, functions: &FunctionsSlot
         live: events::live(),
     }
     .router()
-}
-
-/// Starts the feature services: the connectors (telling which run only on Fabric), storage and
-/// the functions.
-async fn start_features(ctx: &ServeContext<'_>) -> anyhow::Result<Features> {
-    let connector_models = integrations::connector_models(ctx).await;
-    let connectors = integrations::connectors_router(ctx, connector_models.clone());
-    integrations::warn_unsupported_connectors(&ctx.project.config().connectors);
-    let storage = integrations::storage_router(ctx).await?;
-    let secrets = SecretValues::read(ctx);
-    let functions = integrations::start_functions(ctx, &secrets).await?;
-    Ok(Features {
-        connectors,
-        connector_models,
-        storage,
-        functions: FunctionsSlot::new(functions),
-        secrets,
-    })
 }
 
 /// The `ready` event: where the app and the API are and what runs.

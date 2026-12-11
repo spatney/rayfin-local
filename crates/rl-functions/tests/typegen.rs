@@ -1,6 +1,7 @@
 //! The functions' generated types with `js/functions-types.mjs` on Node: the Rayfin CLI that the
-//! functions package resolves generates them, and `runtimemetadata.json` keeps what rayfin-local
-//! wrote. A stand-in CLI plays the CLI. Skipped (with a note) without Node.js.
+//! functions package resolves generates them, `runtimemetadata.json` keeps what rayfin-local
+//! wrote, and a generation that would change nothing is skipped. A stand-in CLI plays the CLI.
+//! Skipped (with a note) without Node.js.
 
 use std::{fs, path::Path, sync::Arc};
 
@@ -172,11 +173,14 @@ export async function generateFunctionsTypes(dir) {
 import fs from 'node:fs';
 import path from 'node:path';
 export function ensureSecretsTypes(dir, onWarn) {
-  if (fs.existsSync(path.join(dir, 'broken'))) return onWarn('rayfin.yml declares no secrets list');
+  const config = fs.readFileSync(path.join(dir, '..', 'rayfin.yml'), 'utf8');
+  if (config.includes('broken')) return onWarn('rayfin.yml declares no secrets list');
   fs.writeFileSync(path.join(dir, 'src', 'secrets.generated.ts'), '// API_KEY\nexport {};\n');
 }
 "#,
     );
+    let config = dir.path().join("rayfin/rayfin.yml");
+    write(&config, "secrets:\n  - name: API_KEY\n");
 
     let generated = typegen::generate_secrets(&node, &functions, &cache, sink())
         .await
@@ -185,7 +189,7 @@ export function ensureSecretsTypes(dir, onWarn) {
     assert!(read(&functions.join("src/secrets.generated.ts")).contains("API_KEY"));
     assert!(!functions.join("src/types.ts").exists(), "only the secrets");
 
-    write(&functions.join("broken"), "");
+    write(&config, "secrets: broken\n");
     let error = typegen::generate_secrets(&node, &functions, &cache, sink())
         .await
         .unwrap_err();
@@ -195,4 +199,54 @@ export function ensureSecretsTypes(dir, onWarn) {
             .contains("rayfin.yml declares no secrets list"),
         "{error}"
     );
+}
+
+#[tokio::test]
+async fn a_generation_that_would_change_nothing_is_skipped() {
+    let Some(node) = node().await else {
+        return;
+    };
+    let (dir, functions) = project();
+    write(&functions.join("src/types.ts"), "// before\n");
+    write(&functions.join("src/function_app.ts"), "export {};\n");
+    let config = dir.path().join("rayfin/rayfin.yml");
+    write(&config, "name: app\n");
+    stand_in_cli(
+        dir.path(),
+        r#"
+import fs from 'node:fs';
+import path from 'node:path';
+export async function generateFunctionsTypes(dir) {
+  fs.appendFileSync(path.join(dir, '..', '..', 'runs.log'), 'run\n');
+  fs.writeFileSync(path.join(dir, 'src', 'types.ts'), 'export type AppFunctionsSchema = {};\n');
+}
+"#,
+    );
+    let cache = dir.path().join("cache");
+    let runs = || read(&dir.path().join("runs.log")).lines().count();
+    let generate = || typegen::generate(&node, &functions, &cache, sink());
+
+    generate().await.unwrap();
+    let skipped = generate().await.unwrap();
+    assert_eq!(runs(), 1, "nothing changed");
+    assert_eq!(skipped.cli_version, "9.9.9");
+    assert!(skipped.written.is_empty(), "{skipped:?}");
+
+    write(
+        &functions.join("src/function_app.ts"),
+        "export const a = 1;\n",
+    );
+    generate().await.unwrap();
+    assert_eq!(runs(), 2, "a source changed");
+
+    write(&functions.join("src/types.ts"), "// edited\n");
+    let restored = generate().await.unwrap();
+    assert_eq!(runs(), 3, "the generated file changed");
+    assert_eq!(restored.written, ["src/types.ts"]);
+
+    write(&config, "name: app\nsecrets:\n  - name: API_KEY\n");
+    generate().await.unwrap();
+    assert_eq!(runs(), 4, "rayfin.yml changed");
+    generate().await.unwrap();
+    assert_eq!(runs(), 4, "nothing changed since");
 }

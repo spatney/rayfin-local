@@ -96,10 +96,11 @@ impl Secrets {
 }
 
 impl FunctionsService {
-    /// Builds the functions, refreshes their metadata and generated types, starts the host
-    /// (waiting until the package is loaded) and watches the package. Fails only when the package
-    /// can't be served at all (no folder, no usable `package.json` or `local.settings.json`); a
-    /// failed build or load is logged and answered with 503 until a rebuild fixes it.
+    /// Builds the functions, refreshes their metadata, starts the host (waiting until the package
+    /// is loaded) and watches the package; their generated types are regenerated in the
+    /// background once the host runs. Fails only when the package can't be served at all (no
+    /// folder, no usable `package.json` or `local.settings.json`); a failed build or load is
+    /// logged and answered with 503 until a rebuild fixes it.
     pub async fn start(
         mut config: FunctionsConfig,
         callers: Arc<dyn CallerResolver>,
@@ -140,9 +141,6 @@ impl FunctionsService {
                 unavailable = Some(error.to_string());
             }
         }
-        // After the build, which may have compiled packages the functions import types from;
-        // even after a failed one, so that the frontend's types follow the sources.
-        generate_types(&config).await;
         let entry = match builder::entry_point(&config.functions_dir) {
             Ok(entry) => entry,
             Err(BuildError::NotBuilt { entry, dir }) => {
@@ -205,10 +203,14 @@ impl FunctionsService {
                 ));
                 *lock(&service.watcher) = Some(WatchTask { stop, handle });
             }
-            Err(error) => tracing::error!(
-                "{error}. The functions are not rebuilt or reloaded when they change; restart \
-                 rayfin-local after fixing this."
-            ),
+            Err(error) => {
+                tracing::error!(
+                    "{error}. The functions are not rebuilt or reloaded when they change; restart \
+                     rayfin-local after fixing this."
+                );
+                let service = Arc::clone(&service);
+                tokio::spawn(async move { service.regenerate_types().await });
+            }
         }
         Ok(service)
     }
@@ -419,16 +421,25 @@ enum Next {
     Settled,
 }
 
-/// Reacts to the watcher until the service stops or is dropped. `npm run build:watch`
-/// (`tsc --watch`) reports its compilations in its output (`milestones`); without it the watcher
-/// rebuilds after source changes and reports the outcome. A compilation's outcome decides what
-/// is reported: output it emits is loaded while it runs, but reported once it ends.
+/// Generates the functions' types, then reacts to the watcher until the service stops or is
+/// dropped. `npm run build:watch` (`tsc --watch`) reports its compilations in its output
+/// (`milestones`); without it the watcher rebuilds after source changes and reports the outcome.
+/// A compilation's outcome decides what is reported: output it emits is loaded while it runs, but
+/// reported once it ends.
 async fn watch_loop(
     service: Weak<FunctionsService>,
     mut watch: FunctionsWatch,
     mut stop: oneshot::Receiver<()>,
     mut milestones: mpsc::UnboundedReceiver<Milestone>,
 ) {
+    // The generated types come after the build, which may have compiled packages the functions
+    // import types from (even after a failed one, so that the frontend's types follow the
+    // sources), and after the host loaded `runtimemetadata.json`, which a generation replaces for
+    // a moment. Nothing waits for them, so they are generated here, before the first change is
+    // handled.
+    if let Some(service) = service.upgrade() {
+        service.regenerate_types().await;
+    }
     let rebuilds = watch.mode() == WatchMode::Rebuild;
     // The compiler's messages of the rebuild in progress, from a summary line in its output.
     let mut rebuild_errors = Vec::new();
