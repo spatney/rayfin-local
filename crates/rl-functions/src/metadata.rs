@@ -2,15 +2,17 @@
 //!
 //! No supported `@microsoft/fabric-user-data-functions` worker analyses source at runtime:
 //! `new UserDataFunctions()` reads `runtimemetadata.json` from the working directory (beside
-//! its default `srcRoot`, `./src`) and requires valid metadata for every invocation. We generate
-//! their common schema 2.x format. The function host runs in the
-//! functions directory, so the file belongs at `<functions dir>/runtimemetadata.json`, which is
-//! where `rayfin dev` writes it too. It is a generated artifact, rewritten only when its content
-//! changes; a stamp in the cache folder remembers which inputs it was generated from.
+//! its default `srcRoot`, `./src`) and requires valid metadata for every invocation. The function
+//! host runs in the functions directory, so the file belongs at
+//! `<functions dir>/runtimemetadata.json`, which is where `rayfin dev` writes it too. It is a
+//! generated artifact, rewritten only when its content changes; a stamp in the cache folder
+//! remembers which inputs it was generated from.
 //!
-//! `js/udf-metadata.mjs` generates it with the functions package's own TypeScript compiler,
-//! preserving the Rayfin CLI 1.36.2 output and canonicalizing context types for the 2.0 and 2.1
-//! workers.
+//! `js/udf-metadata.mjs` generates it as `rayfin dev` does, so a project that commits the file
+//! sees only the changes `rayfin dev` would make. When the worker and the project's Rayfin CLI
+//! are 2.x, the CLI generates it (schema 3.0, with each function's `capabilities`). Otherwise the
+//! helper analyses the sources with the functions package's own TypeScript compiler and writes
+//! schema 2.0: the Rayfin CLI 1.36.2 output, with context types canonicalized for a 2.x worker.
 
 mod model;
 
@@ -21,14 +23,14 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-pub use model::{FunctionMetadata, ParameterMetadata, RuntimeMetadata};
+pub use model::{FunctionMetadata, ParameterMetadata, RuntimeMetadata, Worker};
 use rl_node::{Helper, LineSink, NodeError, NodeRuntime};
 use serde::{Deserialize, Serialize};
 
 /// The file the UDF package reads, in the functions directory.
 pub const FILE_NAME: &str = "runtimemetadata.json";
 
-/// The metadata format both supported UDF workers read.
+/// The schema of the metadata rayfin-local generates itself, which every supported worker reads.
 pub const SCHEMA_VERSION: &str = "2.0";
 
 const HELPER: Helper = Helper::new("udf-metadata", include_str!("../../../js/udf-metadata.mjs"));
@@ -72,8 +74,8 @@ pub fn metadata_path(functions_dir: &Path) -> PathBuf {
     functions_dir.join(FILE_NAME)
 }
 
-/// Reads and validates a metadata file.
-pub fn load(path: &Path) -> Result<RuntimeMetadata, MetadataError> {
+/// Reads a metadata file and checks it as `worker` would.
+pub fn load(path: &Path, worker: Worker) -> Result<RuntimeMetadata, MetadataError> {
     let text = fs::read_to_string(path).map_err(|source| MetadataError::Read {
         path: path.to_owned(),
         source,
@@ -84,7 +86,7 @@ pub fn load(path: &Path) -> Result<RuntimeMetadata, MetadataError> {
     };
     let metadata: RuntimeMetadata =
         serde_json::from_str(&text).map_err(|error| invalid(error.to_string()))?;
-    metadata.validate().map_err(invalid)?;
+    metadata.validate(worker).map_err(invalid)?;
     Ok(metadata)
 }
 
@@ -240,9 +242,10 @@ pub async fn ensure_fresh_with(
         .clone()
         .unwrap_or_else(|| metadata_path(functions_dir));
     let newest = newest_input(functions_dir);
-    let canonical_context_types = uses_canonical_context_types(functions_dir);
+    let worker = installed_worker(functions_dir);
+    let canonical_context_types = worker == Worker::V2;
     if is_current(cache_dir, &path, newest, canonical_context_types) {
-        match load(&path) {
+        match load(&path, worker) {
             Ok(metadata) => return Ok(metadata),
             Err(error) => tracing::info!("{error}"),
         }
@@ -254,7 +257,7 @@ pub async fn ensure_fresh_with(
     let generated = generate(node, &request, cache_dir, sink).await?;
     generated
         .metadata
-        .validate()
+        .validate(worker)
         .map_err(|message| MetadataError::Generate {
             dir: functions_dir.clone(),
             message: format!(
@@ -300,18 +303,19 @@ fn is_current(
     }
 }
 
-fn uses_canonical_context_types(functions_dir: &Path) -> bool {
+/// The worker that runs the functions in `functions_dir`, as Node resolves it from there.
+fn installed_worker(functions_dir: &Path) -> Worker {
     let package = node_path(functions_dir).ancestors().find_map(|dir| {
         fs::read(dir.join("node_modules/@microsoft/fabric-user-data-functions/package.json")).ok()
     });
-    let Some(package) =
-        package.and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-    else {
-        return false;
-    };
-    package["version"]
-        .as_str()
-        .is_some_and(|version| version.starts_with("2."))
+    let v2 = package
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .is_some_and(|package| {
+            package["version"]
+                .as_str()
+                .is_some_and(|version| version.starts_with("2."))
+        });
+    if v2 { Worker::V2 } else { Worker::V1 }
 }
 
 /// What the last generation produced: a metadata file with this content is current while no
@@ -610,10 +614,13 @@ mod tests {
     fn load_validates() {
         let dir = tempfile::tempdir().unwrap();
         let path = metadata_path(dir.path());
-        assert!(matches!(load(&path), Err(MetadataError::Read { .. })));
+        assert!(matches!(
+            load(&path, Worker::V1),
+            Err(MetadataError::Read { .. })
+        ));
 
         write(&path, r#"{"schemaVersion": "1.0", "functions": []}"#);
-        let error = load(&path).unwrap_err();
+        let error = load(&path, Worker::V1).unwrap_err();
         assert!(matches!(error, MetadataError::Invalid { .. }));
         assert!(
             error.to_string().contains("schema version `1.0`"),
@@ -621,7 +628,10 @@ mod tests {
         );
 
         write(&path, r#"{"schemaVersion": "2.0", "functions": ["#);
-        assert!(matches!(load(&path), Err(MetadataError::Invalid { .. })));
+        assert!(matches!(
+            load(&path, Worker::V1),
+            Err(MetadataError::Invalid { .. })
+        ));
 
         write(
             &path,
@@ -630,7 +640,7 @@ mod tests {
                 "hasDefault": false, "position": 0, "isFabricParameter": false}],
                 "contextAudiences": []}]}"#,
         );
-        let metadata = load(&path).unwrap();
+        let metadata = load(&path, Worker::V1).unwrap();
         assert_eq!(metadata.function_names().collect::<Vec<_>>(), ["hello"]);
     }
 

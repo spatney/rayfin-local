@@ -1,7 +1,7 @@
 //! The functions' generated types with `js/functions-types.mjs` on Node: the Rayfin CLI that the
 //! functions package resolves generates them, `runtimemetadata.json` keeps what rayfin-local
-//! wrote, and a generation that would change nothing is skipped. A stand-in CLI plays the CLI.
-//! Skipped (with a note) without Node.js.
+//! wrote unless rayfin-local generates it with that CLI too (SDK 2), and a generation that would
+//! change nothing is skipped. A stand-in CLI plays the CLI. Skipped (with a note) without Node.js.
 
 use std::{fs, path::Path, sync::Arc};
 
@@ -43,15 +43,41 @@ fn project() -> (tempfile::TempDir, std::path::PathBuf) {
 
 /// A Rayfin CLI 9.9.9 at the project root whose type generator is `generator`.
 fn stand_in_cli(root: &Path, generator: &str) {
+    stand_in_cli_version(root, "9.9.9", generator);
+}
+
+/// A Rayfin CLI `version` at the project root whose type generator is `generator`.
+fn stand_in_cli_version(root: &Path, version: &str, generator: &str) {
     let cli = root.join("node_modules/@microsoft/rayfin-cli");
     write(
         &cli.join("package.json"),
-        r#"{"name": "@microsoft/rayfin-cli", "version": "9.9.9", "type": "module"}"#,
+        &format!(
+            r#"{{"name": "@microsoft/rayfin-cli", "version": "{version}", "type": "module"}}"#
+        ),
     );
     write(
         &cli.join("dist/utils/functions-types-generator.js"),
         generator,
     );
+}
+
+/// The functions rayfin-local generates the metadata with on SDK 2, in the CLI at the project root.
+fn stand_in_metadata_functions(root: &Path) {
+    let utils = root.join("node_modules/@microsoft/rayfin-cli/dist/utils");
+    for (file, name) in [
+        (
+            "functions-metadata-generator.js",
+            "generateFunctionsMetadataFiles",
+        ),
+        ("functions-ts-program.js", "createFunctionsProgram"),
+        ("config-utils.js", "loadRayfinConfig"),
+        ("feature-flags.js", "shouldIncludeAuthClaims"),
+    ] {
+        write(
+            &utils.join(file),
+            &format!("export function {name}() {{}}\n"),
+        );
+    }
 }
 
 #[tokio::test]
@@ -91,6 +117,58 @@ export async function generateFunctionsTypes(dir) {
         .await
         .unwrap();
     assert!(again.written.is_empty(), "{again:?}");
+}
+
+#[tokio::test]
+async fn on_the_sdk_2_line_the_metadata_is_the_clis() {
+    let Some(node) = node().await else {
+        return;
+    };
+    let (dir, functions) = project();
+    let worker = dir
+        .path()
+        .join("node_modules/@microsoft/fabric-user-data-functions/package.json");
+    write(&worker, r#"{"version": "2.1.0"}"#);
+    stand_in_cli_version(
+        dir.path(),
+        "2.1.0",
+        r#"
+import fs from 'node:fs';
+import path from 'node:path';
+export async function generateFunctionsTypes(dir) {
+  fs.writeFileSync(path.join(dir, 'runtimemetadata.json'), "the CLI's");
+  fs.writeFileSync(path.join(dir, 'src', 'types.ts'), 'export type AppFunctionsSchema = {};\n');
+}
+"#,
+    );
+    let metadata = functions.join("runtimemetadata.json");
+
+    // rayfin-local generates it with this CLI too, as `rayfin dev` does.
+    stand_in_metadata_functions(dir.path());
+    typegen::generate(&node, &functions, &dir.path().join("cache"), sink())
+        .await
+        .unwrap();
+    assert_eq!(read(&metadata), "the CLI's");
+
+    // Without one of the functions, rayfin-local generates it itself, and it is put back.
+    fs::remove_file(
+        dir.path()
+            .join("node_modules/@microsoft/rayfin-cli/dist/utils/feature-flags.js"),
+    )
+    .unwrap();
+    write(&metadata, "rayfin-local's");
+    typegen::generate(&node, &functions, &dir.path().join("cache-2"), sink())
+        .await
+        .unwrap();
+    assert_eq!(read(&metadata), "rayfin-local's");
+
+    // So it is with the 1.36 worker.
+    stand_in_metadata_functions(dir.path());
+    write(&worker, r#"{"version": "1.36.2"}"#);
+    typegen::generate(&node, &functions, &dir.path().join("cache-1.36"), sink())
+        .await
+        .unwrap();
+    assert_eq!(read(&metadata), "rayfin-local's");
 }
 
 #[tokio::test]

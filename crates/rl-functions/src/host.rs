@@ -57,10 +57,11 @@
 //!   invocation's `context.log`, prefixed `[UserDataFunctions]`.
 //!
 //! The 2.0.0 package (2.1.0 has the same code) reads the same headers and settings. It also
-//! accepts metadata schema `3.x` (with `capabilities`), and a parameter is the context only when
-//! its type text is `RayfinContext` or `RayfinContext<…>`, alone or in an `&` intersection, so
-//! [`crate::metadata`] writes context parameters typed through aliases as `RayfinContext` for it.
-//! Its SQL capability (`ctx.sql`) is not supported.
+//! accepts metadata schema `3.x` (with `capabilities`), which its CLI writes and [`crate::metadata`]
+//! has that CLI write for it, and a parameter is the context only when its type text is
+//! `RayfinContext` or `RayfinContext<…>`, alone or in an `&` intersection (as the CLI writes it;
+//! without a 2.x CLI, [`crate::metadata`] writes context parameters typed through aliases as
+//! `RayfinContext` itself). Its SQL capability (`ctx.sql`) is not supported.
 //!
 //! # What callers supply
 //!

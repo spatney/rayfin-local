@@ -66,8 +66,9 @@ pub struct FunctionsService {
     /// The last compilation's failure (message and compiler messages), until one succeeds: a
     /// compiler that emits despite errors (`tsc`) gets the output loaded, still failed.
     compile_failure: Mutex<Option<(String, Vec<String>)>>,
-    /// Held while the generated types are generated, one generation at a time: each one puts
-    /// `runtimemetadata.json` back as it found it.
+    /// Held while the generated types are generated, one generation at a time: each one may
+    /// replace `runtimemetadata.json`, and puts it back as it found it unless the CLI generates
+    /// it (SDK 2).
     typegen: tokio::sync::Mutex<()>,
     /// The command line of the build, for messages.
     build_command: String,

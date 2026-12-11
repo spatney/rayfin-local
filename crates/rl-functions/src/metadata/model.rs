@@ -1,5 +1,7 @@
-//! The `runtimemetadata.json` document (schema 2.0), checked the way
-//! `@microsoft/fabric-user-data-functions` 1.36.2 checks it (`validateRuntimeMetadata`).
+//! The `runtimemetadata.json` document, checked the way the installed
+//! `@microsoft/fabric-user-data-functions` checks it (`validateRuntimeMetadata`): 1.36.2 reads
+//! schema 2.x; 2.0 and 2.1 also read the schema 3.x their CLIs write, whose functions list
+//! `capabilities`.
 
 use std::{
     collections::{BTreeSet, HashSet},
@@ -12,6 +14,32 @@ use serde_json::{Map, Value};
 
 /// The type name of the context parameter (`RayfinContext<Schema, Audiences>`).
 const CONTEXT_TYPE_NAME: &str = "RayfinContext";
+
+/// The UDF package (the Functions worker) that reads the file, which decides what it accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Worker {
+    /// 1.36: schema 2.x, without `capabilities`.
+    V1,
+    /// 2.0 and 2.1: schema 2.x or 3.x, with `capabilities`.
+    V2,
+}
+
+impl Worker {
+    fn reads(self, schema_version: &str) -> bool {
+        match schema_major(schema_version) {
+            Some("2") => true,
+            Some("3") => self == Self::V2,
+            _ => false,
+        }
+    }
+
+    fn schemas(self) -> &'static str {
+        match self {
+            Self::V1 => "2.x",
+            Self::V2 => "2.x and 3.x",
+        }
+    }
+}
 
 /// `runtimemetadata.json`: every `udf.func(...)` registration of the functions package.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +64,10 @@ pub struct FunctionMetadata {
     /// older than 1.36.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_audiences: Option<Vec<String>>,
+    /// What else the function asked for (`sql` for `RayfinContext<...> & WithSql`); written by the
+    /// 2.0 and 2.1 CLIs, which the 1.36 package rejects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<Vec<String>>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -82,16 +114,17 @@ impl RuntimeMetadata {
             .unwrap_or_default()
     }
 
-    /// Checks the document the way the UDF package does before using it; the package fails every
+    /// Checks the document the way `worker` does before using it; the package fails every
     /// invocation when this fails. The error says what is wrong.
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self, worker: Worker) -> Result<(), String> {
         if let Some(key) = self.extra.keys().next() {
             return Err(format!("unknown field `{key}`"));
         }
-        if !is_supported_schema_version(&self.schema_version) {
+        if !worker.reads(&self.schema_version) {
             return Err(format!(
-                "schema version `{}` is not supported (the functions runtime reads 2.x)",
-                self.schema_version
+                "schema version `{}` is not supported (the functions runtime reads {})",
+                self.schema_version,
+                worker.schemas()
             ));
         }
         let mut names = HashSet::new();
@@ -99,6 +132,15 @@ impl RuntimeMetadata {
             let at = format!("functions[{index}]");
             if let Some(key) = function.extra.keys().next() {
                 return Err(format!("{at} has an unknown field `{key}`"));
+            }
+            match (&function.capabilities, worker) {
+                (Some(_), Worker::V1) => {
+                    return Err(format!("{at} has an unknown field `capabilities`"));
+                }
+                (Some(capabilities), Worker::V2) if capabilities.iter().any(String::is_empty) => {
+                    return Err(format!("{at}.capabilities has an empty name"));
+                }
+                _ => {}
             }
             if function.function_name.trim().is_empty() {
                 return Err(format!("{at}.functionName is empty"));
@@ -192,12 +234,12 @@ impl ParameterMetadata {
     }
 }
 
-/// `major.minor` with major 2: the UDF package rejects other majors and older files.
-fn is_supported_schema_version(version: &str) -> bool {
+/// The major version of a `major.minor` schema version, without leading zeros; `None` for anything
+/// else, which no UDF package reads.
+fn schema_major(version: &str) -> Option<&str> {
     let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
-    version.split_once('.').is_some_and(|(major, minor)| {
-        digits(major) && digits(minor) && major.trim_start_matches('0') == "2"
-    })
+    let (major, minor) = version.split_once('.')?;
+    (digits(major) && digits(minor)).then(|| major.trim_start_matches('0'))
 }
 
 /// The UDF package's `isRayfinContextType`.
@@ -298,6 +340,7 @@ mod tests {
             ],
             context_audiences: audiences
                 .map(|names| names.iter().map(|name| name.to_string()).collect()),
+            capabilities: None,
             extra: Map::new(),
         }
     }
@@ -332,14 +375,17 @@ mod tests {
         let parsed: RuntimeMetadata = serde_json::from_value(document.clone()).unwrap();
         assert_eq!(parsed.functions[0].delegate_parameters[0].ty, None);
         assert_eq!(serde_json::to_value(&parsed).unwrap(), document);
-        // The 1.36 runtime rejects fields it does not know.
-        assert_eq!(parsed.validate().unwrap_err(), "unknown field `generator`");
+        // Every runtime rejects fields it does not know.
+        assert_eq!(
+            parsed.validate(Worker::V2).unwrap_err(),
+            "unknown field `generator`"
+        );
     }
 
     #[test]
     fn validation_follows_the_runtime() {
         assert_eq!(
-            metadata(vec![function("f", Some(&["ADO"]))]).validate(),
+            metadata(vec![function("f", Some(&["ADO"]))]).validate(Worker::V1),
             Ok(())
         );
 
@@ -347,29 +393,39 @@ mod tests {
         versioned.schema_version = "1.0".into();
         assert!(
             versioned
-                .validate()
+                .validate(Worker::V1)
                 .unwrap_err()
                 .contains("schema version `1.0`")
         );
         versioned.schema_version = "2.15".into();
-        assert_eq!(versioned.validate(), Ok(()));
+        assert_eq!(versioned.validate(Worker::V1), Ok(()));
         versioned.schema_version = "3.0".into();
-        assert!(versioned.validate().is_err());
+        assert!(versioned.validate(Worker::V1).is_err());
 
         let duplicate = metadata(vec![function("f", Some(&[])), function("f", Some(&[]))]);
-        assert!(duplicate.validate().unwrap_err().contains("duplicates `f`"));
+        assert!(
+            duplicate
+                .validate(Worker::V1)
+                .unwrap_err()
+                .contains("duplicates `f`")
+        );
 
         let legacy = metadata(vec![function("f", None)]);
-        assert!(legacy.validate().unwrap_err().contains("older than 1.36"));
+        assert!(
+            legacy
+                .validate(Worker::V1)
+                .unwrap_err()
+                .contains("older than 1.36")
+        );
         let mut no_audiences = function("g", None);
         no_audiences.delegate_parameters[1].ty = Some("RayfinContext<Schema, never>".into());
-        assert_eq!(metadata(vec![no_audiences]).validate(), Ok(()));
+        assert_eq!(metadata(vec![no_audiences]).validate(Worker::V1), Ok(()));
 
         let mut misplaced = function("f", Some(&["ADO"]));
         misplaced.delegate_parameters[1].position = 3;
         assert!(
             metadata(vec![misplaced])
-                .validate()
+                .validate(Worker::V1)
                 .unwrap_err()
                 .contains("position is 3")
         );
@@ -378,13 +434,39 @@ mod tests {
         fabric.delegate_parameters[1].is_fabric_parameter = true;
         assert!(
             metadata(vec![fabric.clone()])
-                .validate()
+                .validate(Worker::V1)
                 .unwrap_err()
                 .contains("does not match its type")
         );
         fabric.delegate_parameters[1].fabric_parameter_type =
             fabric.delegate_parameters[1].ty.clone();
-        assert_eq!(metadata(vec![fabric]).validate(), Ok(()));
+        assert_eq!(metadata(vec![fabric]).validate(Worker::V1), Ok(()));
+    }
+
+    #[test]
+    fn the_v2_runtime_also_reads_the_v2_cli_metadata() {
+        let mut sql = function("f", Some(&["ADO"]));
+        sql.capabilities = Some(vec!["sql".into()]);
+        let mut document = metadata(vec![sql, function("g", Some(&[]))]);
+        document.schema_version = "3.0".into();
+        assert_eq!(document.validate(Worker::V2), Ok(()));
+        let rejected = document.validate(Worker::V1).unwrap_err();
+        assert!(rejected.contains("schema version `3.0`"), "{rejected}");
+
+        document.schema_version = "2.0".into();
+        assert_eq!(document.validate(Worker::V2), Ok(()));
+        assert_eq!(
+            document.validate(Worker::V1).unwrap_err(),
+            "functions[0] has an unknown field `capabilities`"
+        );
+
+        document.functions[0].capabilities = Some(vec![String::new()]);
+        assert_eq!(
+            document.validate(Worker::V2).unwrap_err(),
+            "functions[0].capabilities has an empty name"
+        );
+        document.schema_version = "4.0".into();
+        assert!(document.validate(Worker::V2).is_err());
     }
 
     #[test]

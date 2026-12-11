@@ -312,6 +312,19 @@ fn smoke_the_composed_client(name: &str, version: &str) {
         String::from_utf8_lossy(&output.stderr),
         serve.report()
     );
+    // The functions ran on the metadata the fixture's own CLI writes, as with `rayfin dev`.
+    let metadata = project.join("rayfin/functions/runtimemetadata.json");
+    let metadata: Value =
+        serde_json::from_str(&std::fs::read_to_string(metadata).unwrap()).unwrap();
+    assert_eq!(metadata["schemaVersion"], "3.0", "{metadata}");
+    assert!(
+        metadata["functions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|function| function["capabilities"].is_array()),
+        "{metadata}"
+    );
 }
 
 #[test]

@@ -8,9 +8,11 @@
 // It runs `generateFunctionsTypes(functionsDir)` from the CLI's
 // `dist/utils/functions-types-generator.js`, which the 1.36, 2.0 and 2.1 CLIs have but don't
 // export: what it writes depends on the CLI's version, and no CLI command only generates these
-// files. That function also writes `runtimemetadata.json`, which rayfin-local generates itself
-// for its function host (`udf-metadata.mjs`; the 2.0 and 2.1 CLIs write schema 3.0, which
-// rayfin-local doesn't read), so this helper puts that file back as it was.
+// files. That function also writes `runtimemetadata.json`. When the CLI and the Functions worker
+// are 2.x, rayfin-local generates that file with this CLI too (`udf-metadata.mjs`), so the CLI's
+// file stays, as it does with `rayfin dev`. Otherwise rayfin-local generates it itself, and this
+// helper puts it back as it was: both helpers decide alike (`METADATA_FUNCTIONS`), so that they
+// never overwrite each other's file.
 //
 // With `secretsOnly`, it runs only `ensureSecretsTypes(functionsDir)` from
 // `dist/utils/secrets-types-generator.js`, as `rayfin dev` does before it builds the functions: a
@@ -29,9 +31,18 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const PACKAGE = '@microsoft/rayfin-cli';
+const WORKER_PACKAGE = '@microsoft/fabric-user-data-functions';
 const GENERATOR = 'dist/utils/functions-types-generator.js';
 const SECRETS_GENERATOR = 'dist/utils/secrets-types-generator.js';
 const METADATA_FILE = 'runtimemetadata.json';
+// What rayfin-local generates `runtimemetadata.json` with on SDK 2, from the CLI's `dist/utils`:
+// the same list as udf-metadata.mjs, which falls back to its own generator without one of them.
+const METADATA_FUNCTIONS = [
+  ['functions-metadata-generator.js', 'generateFunctionsMetadataFiles'],
+  ['functions-ts-program.js', 'createFunctionsProgram'],
+  ['config-utils.js', 'loadRayfinConfig'],
+  ['feature-flags.js', 'shouldIncludeAuthClaims'],
+];
 /** The generated files `written` reports. */
 const GENERATED = ['src/types.ts', 'src/secrets.generated.ts'];
 
@@ -55,6 +66,35 @@ function findCli(functionsDir) {
     if (fs.existsSync(path.join(candidate, 'package.json'))) return candidate;
   }
   return undefined;
+}
+
+/** Whether the Functions worker that Node resolves from the functions package is 2.x. */
+function hasSdk2Worker(functionsDir) {
+  const require = createRequire(path.join(functionsDir, 'package.json'));
+  for (const dir of require.resolve.paths(WORKER_PACKAGE) ?? []) {
+    const manifest = read(path.join(dir, WORKER_PACKAGE, 'package.json'));
+    if (manifest !== null) {
+      const { version } = JSON.parse(manifest.toString('utf8'));
+      return typeof version === 'string' && version.startsWith('2.');
+    }
+  }
+  return false;
+}
+
+/**
+ * Whether rayfin-local generates `runtimemetadata.json` with this CLI too (udf-metadata.mjs): when
+ * the CLI and the Functions worker are 2.x and the CLI has every function in METADATA_FUNCTIONS.
+ */
+async function cliGeneratesMetadata(cliDir, version, functionsDir) {
+  if (typeof version !== 'string' || !version.startsWith('2.') || !hasSdk2Worker(functionsDir)) {
+    return false;
+  }
+  for (const [file, name] of METADATA_FUNCTIONS) {
+    const modulePath = path.join(cliDir, 'dist', 'utils', file);
+    const module = fs.existsSync(modulePath) ? await import(pathToFileURL(modulePath).href) : {};
+    if (typeof module[name] !== 'function') return false;
+  }
+  return true;
 }
 
 /** The file's bytes, or `null` when there is no file. */
@@ -130,10 +170,11 @@ async function generate(input) {
     );
     const metadataPath = path.join(functionsDir, METADATA_FILE);
     const metadata = read(metadataPath);
+    const keepMetadata = await cliGeneratesMetadata(cliDir, version, functionsDir);
     try {
       await generateFunctionsTypes(functionsDir);
     } finally {
-      restore(metadataPath, metadata);
+      if (!keepMetadata) restore(metadataPath, metadata);
     }
   }
   const written = GENERATED.filter((file, index) => {

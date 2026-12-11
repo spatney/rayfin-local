@@ -349,11 +349,14 @@ With `--reuse-build`, an output folder that already holds it is served as it is,
 - **Build.** One build with `services.functions.buildCommand` (default `npm run build`) in the functions folder, then `npm run build:watch` when the package has that script, as `rayfin dev` does.
   Without `build:watch`, source changes rerun the build command.
 - **Metadata.** `@microsoft/fabric-user-data-functions` registers functions from `runtimemetadata.json` in the package folder, which lists each `udf.func(...)` with its parameters and the audiences of its `RayfinContext` annotation.
-  `js/udf-metadata.mjs` regenerates it with the package's own TypeScript type checker when the sources change, byte for byte as the Rayfin CLI writes it, and only writes it when its content changes.
+  `js/udf-metadata.mjs` regenerates it when the sources change, byte for byte as `rayfin dev` writes it, and only writes it when its content changes, so a project that commits the file sees only the changes `rayfin dev` would make.
+  When the worker and the project's Rayfin CLI are 2.x, the CLI generates it, as its `generateFunctionsTypes` does: schema 3.0, which also lists each function's `capabilities` and, when `rayfin.yml` declares `services.auth.dynamicClaims`, the `udf.authClaims` provider.
+  Otherwise the helper writes schema 2.0 with the package's own TypeScript type checker: the Rayfin CLI 1.36 output, with context parameters typed as `RayfinContext` for a 2.x worker.
 - **Types.** `src/types.ts` (the `AppFunctionsSchema` that types `client.functions.<name>.invoke(...)` in the frontend) and `src/secrets.generated.ts` (the secret names that type `ctx.Secrets`) are regenerated after the first build, after each source change and when the secrets change, as `rayfin dev` regenerates them.
   After the first build, that happens in the background once the host has loaded `runtimemetadata.json`: nothing waits for the types.
   As in `rayfin dev`, `src/secrets.generated.ts` is also regenerated before the first build, which fails on handlers that read `ctx.Secrets.<NAME>` without it.
-  `js/functions-types.mjs` runs the project's own Rayfin CLI's `generateFunctionsTypes`, whose output depends on the CLI's version, and puts `runtimemetadata.json` back as rayfin-local wrote it (the 2.0 and 2.1 CLIs write schema 3.0).
+  `js/functions-types.mjs` runs the project's own Rayfin CLI's `generateFunctionsTypes`, whose output depends on the CLI's version.
+  It writes `runtimemetadata.json` too: on SDK 2, rayfin-local generates that file with the same CLI, so the CLI's stays; otherwise the helper puts back the one rayfin-local wrote.
   A failure leaves the files as they were, and is reported (`typesError` on the `functions` event, a `functions-types-failed` warning) until a generation succeeds.
   A generation that would change nothing is skipped: stamps in `.rayfin-local/cache` (`functions-types.stamp.json`, `functions-secrets.stamp.json`) remember what the last one read (the CLI, `rayfin/rayfin.yml` and `rayfin/.env`, the sources and the installed packages) and what the files held after it.
 - **Host.** `node function-host.mjs --entry <main>` runs in the functions folder, with the package's `local.settings.json` `Values` in its environment.

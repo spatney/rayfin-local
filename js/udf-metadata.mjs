@@ -1,14 +1,22 @@
-// Generates `runtimemetadata.json` for Rayfin 1.36, 2.0 and 2.1 functions packages.
+// Generates `runtimemetadata.json` for Rayfin 1.36, 2.0 and 2.1 functions packages, as the
+// project's Rayfin CLI writes it for `rayfin dev`.
 //
 // No supported worker parses source at runtime: `new UserDataFunctions()` reads
-// `<cwd>/runtimemetadata.json` (schema 2.0), which lists every
-// `udf.func(...)` registration with its delegate parameters and the audiences declared on its
-// `RayfinContext<Schema, Audiences>` annotation. Type arguments are erased by the compiler, so the
-// audiences can only come from a build-time pass with the TypeScript type checker.
+// `<cwd>/runtimemetadata.json`, which lists every `udf.func(...)` registration with its delegate
+// parameters and the audiences declared on its `RayfinContext<Schema, Audiences>` annotation. Type
+// arguments are erased by the compiler, so the audiences can only come from a build-time pass with
+// the TypeScript type checker.
 //
-// The 1.36 output matches its CLI byte for byte. The 2.0 and 2.1 workers also accept schema 2.0,
-// but require resolved context aliases to be emitted as `RayfinContext`.
-// The source analysis follows the CLI's rules:
+// When the Functions worker and the Rayfin CLI are both 2.x, the CLI generates it, with the
+// functions and options its `generateFunctionsTypes` uses: schema 3.0, whose functions also list
+// their `capabilities` (`sql`), and the `udf.authClaims` provider (`rayfin_auth_claims`) when
+// `rayfin.yml` declares `services.auth.dynamicClaims`. That is the file `rayfin dev` leaves in the
+// project, and the 2.0 and 2.1 workers read it. A CLI without those functions falls back to the
+// generator below.
+//
+// Otherwise this helper generates schema 2.0 itself. The 1.36 output matches its CLI byte for
+// byte; for a 2.x worker, resolved context aliases are emitted as `RayfinContext`, as it requires.
+// Its source analysis follows the CLI's rules:
 // - A TypeScript program from the package's `tsconfig.json`, created with the package's own
 //   `typescript`. Without a usable tsconfig, each `src/**/*.ts` file is parsed on its own and the
 //   audiences are read from the annotation syntax.
@@ -21,12 +29,16 @@
 //   `resolvePaths` are extra directories to resolve `typescript` from, after the functions dir and
 //   its ancestors; `outputPath`, when set, is written (atomically, only if its content changes).
 // Result: `{ json, metadata, written, diagnostics, typescript: { version, path }, typeChecked,
-//   sourceFiles }`, where `json` is the exact file content.
+//   sourceFiles }`, where `json` is the exact file content and `typescript` the compiler that
+//   analysed the sources (the CLI's own when the CLI generated it).
 
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
+const WORKER_PACKAGE = '@microsoft/fabric-user-data-functions';
+const CLI_PACKAGE = '@microsoft/rayfin-cli';
 const SCHEMA_VERSION = '2.0';
 const CONTEXT_TYPE_NAME = 'RayfinContext';
 const FABRIC_PARAMETER_TYPES = new Set([
@@ -113,16 +125,24 @@ function listSourceFiles(dir, files = []) {
   return files;
 }
 
+/** The program's files under `src/`, without declaration files, `types.ts` and tests. */
+function programSources(program, srcDir) {
+  const normalized = srcDir.replace(/\\/g, '/');
+  const prefix = normalized.endsWith('/') ? normalized : `${normalized}/`;
+  return program.getSourceFiles().filter((sourceFile) => {
+    const fileName = sourceFile.fileName.replace(/\\/g, '/');
+    return (
+      !sourceFile.isDeclarationFile &&
+      fileName.startsWith(prefix) &&
+      !isExcludedSourceName(fileName.slice(fileName.lastIndexOf('/') + 1))
+    );
+  });
+}
+
 function collectSources(ts, functionsDir, srcDir, project) {
   const sources = [];
   if (project) {
-    const normalized = srcDir.replace(/\\/g, '/');
-    const prefix = normalized.endsWith('/') ? normalized : `${normalized}/`;
-    for (const sourceFile of project.program.getSourceFiles()) {
-      if (sourceFile.isDeclarationFile) continue;
-      const fileName = sourceFile.fileName.replace(/\\/g, '/');
-      if (!fileName.startsWith(prefix)) continue;
-      if (isExcludedSourceName(fileName.slice(fileName.lastIndexOf('/') + 1))) continue;
+    for (const sourceFile of programSources(project.program, srcDir)) {
       sources.push({ sourceFile, scriptFile: path.relative(functionsDir, sourceFile.fileName) });
     }
   } else {
@@ -382,19 +402,108 @@ function toRuntimeMetadata(ts, functions, canonicalContextTypes) {
   };
 }
 
-/** SDK 2 records context identity separately from resolved audiences. Keep 1.36's format. */
-function usesCanonicalContextTypes(functionsDir) {
-  const name = '@microsoft/fabric-user-data-functions';
+/** The folder and version of package `name` as Node resolves it from the functions package. */
+function findPackage(functionsDir, name) {
   const require = createRequire(path.join(functionsDir, 'package.json'));
   for (const dir of require.resolve.paths(name) ?? []) {
+    const packageDir = path.join(dir, name);
     try {
-      const manifest = JSON.parse(fs.readFileSync(path.join(dir, name, 'package.json'), 'utf8'));
-      return typeof manifest.version === 'string' && manifest.version.startsWith('2.');
+      const manifest = JSON.parse(fs.readFileSync(path.join(packageDir, 'package.json'), 'utf8'));
+      const version = typeof manifest.version === 'string' ? manifest.version : '';
+      return { dir: packageDir, version };
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
     }
   }
-  return false;
+  return null;
+}
+
+const isSdk2 = (found) => found?.version.startsWith('2.') ?? false;
+
+/** SDK 2 records context identity separately from resolved audiences. Keep 1.36's format. */
+function usesCanonicalContextTypes(functionsDir) {
+  return isSdk2(findPackage(functionsDir, WORKER_PACKAGE));
+}
+
+/** The project's Rayfin CLI when it and the Functions worker are 2.x, else null. */
+function sdk2Cli(functionsDir) {
+  const cli = findPackage(functionsDir, CLI_PACKAGE);
+  return isSdk2(cli) && usesCanonicalContextTypes(functionsDir) ? cli : null;
+}
+
+// What `generateFunctionsTypes` generates the metadata with, from the CLI's `dist/utils`.
+// functions-types.mjs has the same list: it keeps the CLI's file when the CLI has them all.
+const CLI_METADATA_FUNCTIONS = [
+  ['functions-metadata-generator.js', 'generateFunctionsMetadataFiles'],
+  ['functions-ts-program.js', 'createFunctionsProgram'],
+  ['config-utils.js', 'loadRayfinConfig'],
+  ['feature-flags.js', 'shouldIncludeAuthClaims'],
+];
+
+/** The CLI's `CLI_METADATA_FUNCTIONS` by name, or null when it lacks one. */
+async function cliMetadataFunctions(cli) {
+  const functions = {};
+  for (const [file, name] of CLI_METADATA_FUNCTIONS) {
+    const modulePath = path.join(cli.dir, 'dist', 'utils', file);
+    const module = fs.existsSync(modulePath) ? await import(pathToFileURL(modulePath).href) : {};
+    if (typeof module[name] !== 'function') return null;
+    functions[name] = module[name];
+  }
+  return functions;
+}
+
+/**
+ * The metadata as the CLI's `generateFunctionsTypes` generates it, with the same functions and
+ * options; null when the CLI lacks one of them.
+ */
+async function generateWithCli(cli, functionsDir, srcDir) {
+  const functions = await cliMetadataFunctions(cli);
+  if (!functions) return null;
+  const {
+    generateFunctionsMetadataFiles,
+    createFunctionsProgram,
+    loadRayfinConfig,
+    shouldIncludeAuthClaims,
+  } = functions;
+
+  const rayfinConfig = loadRayfinConfig(functionsDir, { silent: true });
+  const includeAuthClaims = shouldIncludeAuthClaims(rayfinConfig);
+  const project = createFunctionsProgram(functionsDir);
+  const diagnostics = [];
+  // It throws on errors, with all of them in its message, so only warnings arrive here.
+  const onDiagnostic = (diagnostic) => {
+    if (diagnostic.severity === 'error') return;
+    diagnostics.push({
+      code: String(diagnostic.code ?? ''),
+      severity: 'warning',
+      message: String(diagnostic.message ?? ''),
+      filePath: String(diagnostic.filePath ?? ''),
+      line: Number(diagnostic.line) || 0,
+      column: Number(diagnostic.column) || 0,
+      functionName: String(diagnostic.functionName ?? ''),
+    });
+  };
+  const { runtimeMetadata, runtimeMetadataJson } = await generateFunctionsMetadataFiles(
+    functionsDir,
+    { functionsProgram: project, includeAuthClaims, onDiagnostic },
+  );
+
+  const analysed = project
+    ? programSources(project.program, srcDir).map((sourceFile) => sourceFile.fileName)
+    : listSourceFiles(srcDir);
+  // The CLI has loaded its `typescript` already, so this only reads its version.
+  const cliRequire = createRequire(path.join(cli.dir, 'package.json'));
+  const typescriptPath = cliRequire.resolve('typescript');
+  return {
+    json: runtimeMetadataJson,
+    metadata: runtimeMetadata,
+    diagnostics,
+    typescript: { version: cliRequire(typescriptPath).version, path: typescriptPath },
+    typeChecked: project !== null,
+    sourceFiles: analysed
+      .map((file) => path.relative(functionsDir, file).replace(/\\/g, '/'))
+      .sort((a, b) => a.localeCompare(b)),
+  };
 }
 
 /** Writes `content` to `file` through a sibling temp file, unless it already has that content. */
@@ -415,19 +524,8 @@ function writeIfChanged(file, content) {
   return true;
 }
 
-function generate(input) {
-  if (typeof input?.functionsDir !== 'string' || input.functionsDir.length === 0) {
-    throw new Error('input.functionsDir is required');
-  }
-  const functionsDir = path.resolve(input.functionsDir);
-  const resolvePaths = Array.isArray(input.resolvePaths) ? input.resolvePaths : [];
-  const srcDir = path.join(functionsDir, 'src');
-  if (!fs.existsSync(srcDir)) {
-    throw new Error(
-      `Functions source directory not found: ${srcDir}. Functions are registered with udf.func(...) in src/.`,
-    );
-  }
-
+/** The metadata from this helper's own analysis (see the top of the file). */
+function generateWithTypeScript(functionsDir, srcDir, resolvePaths) {
   const { ts, path: typescriptPath } = loadTypeScript(functionsDir, resolvePaths);
   const project = createProgram(ts, functionsDir);
   const sources = collectSources(ts, functionsDir, srcDir, project);
@@ -447,20 +545,38 @@ function generate(input) {
   }
 
   const metadata = toRuntimeMetadata(ts, functions, usesCanonicalContextTypes(functionsDir));
-  const json = JSON.stringify(metadata, null, 2);
-  const written =
-    typeof input.outputPath === 'string' && input.outputPath.length > 0
-      ? writeIfChanged(path.resolve(input.outputPath), json)
-      : null;
   return {
-    json,
+    json: JSON.stringify(metadata, null, 2),
     metadata,
-    written,
     diagnostics,
     typescript: { version: ts.version, path: typescriptPath },
     typeChecked: project !== null,
     sourceFiles: sources.map(({ scriptFile }) => scriptFile.replace(/\\/g, '/')),
   };
+}
+
+async function generate(input) {
+  if (typeof input?.functionsDir !== 'string' || input.functionsDir.length === 0) {
+    throw new Error('input.functionsDir is required');
+  }
+  const functionsDir = path.resolve(input.functionsDir);
+  const resolvePaths = Array.isArray(input.resolvePaths) ? input.resolvePaths : [];
+  const srcDir = path.join(functionsDir, 'src');
+  if (!fs.existsSync(srcDir)) {
+    throw new Error(
+      `Functions source directory not found: ${srcDir}. Functions are registered with udf.func(...) in src/.`,
+    );
+  }
+
+  const cli = sdk2Cli(functionsDir);
+  const generated =
+    (cli && (await generateWithCli(cli, functionsDir, srcDir))) ??
+    generateWithTypeScript(functionsDir, srcDir, resolvePaths);
+  const written =
+    typeof input.outputPath === 'string' && input.outputPath.length > 0
+      ? writeIfChanged(path.resolve(input.outputPath), generated.json)
+      : null;
+  return { ...generated, written };
 }
 
 function errorInfo(error) {
@@ -473,7 +589,7 @@ const args = parseArgs(process.argv.slice(2));
 let response;
 try {
   const input = JSON.parse(fs.readFileSync(args.input, 'utf8'));
-  response = { ok: true, result: generate(input) };
+  response = { ok: true, result: await generate(input) };
 } catch (error) {
   response = { ok: false, error: errorInfo(error) };
 }

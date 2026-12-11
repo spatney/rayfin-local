@@ -1,7 +1,9 @@
 //! `runtimemetadata.json` generation with `js/udf-metadata.mjs` on Node and TypeScript.
 //!
 //! The expected files under `tests/fixtures` were produced by the Rayfin CLI 1.36.2 generator on
-//! the same sources. Tests skip (with a note) when Node or TypeScript is unavailable: TypeScript
+//! the same sources; a stand-in plays the 2.x CLI that generates the metadata on the SDK 2 line,
+//! and the SDK 2.0 and 2.1 fixture apps, when installed, check it against their own CLIs.
+//! Tests skip (with a note) when Node or TypeScript is unavailable: TypeScript
 //! comes from `RAYFIN_LOCAL_TYPESCRIPT_DIR` (a folder `typescript` resolves from) or from the
 //! explorer app (`RAYFIN_LOCAL_EXPLORER`, else `fabric-apps/apps/explorer` beside this repository).
 
@@ -12,10 +14,10 @@ use std::{
     time::Duration,
 };
 
-use rl_functions::metadata::{self, GenerateInput, MetadataError, RuntimeMetadata};
+use rl_functions::metadata::{self, GenerateInput, MetadataError, RuntimeMetadata, Worker};
 use rl_node::{LineSink, NodeRuntime};
 use rl_tokens::Audience;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -112,6 +114,74 @@ fn input(app: &Path, typescript: &Path) -> GenerateInput {
     }
 }
 
+fn write(path: &Path, contents: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, contents).unwrap();
+}
+
+fn set_worker_version(app: &Path, version: &str) {
+    let manifest = app.join("node_modules/@microsoft/fabric-user-data-functions/package.json");
+    let mut package = json(&fs::read_to_string(&manifest).unwrap());
+    package["version"] = version.into();
+    fs::write(manifest, package.to_string()).unwrap();
+}
+
+/// A Rayfin CLI `version` beside the functions, with what `generateFunctionsTypes` generates the
+/// metadata with: its generator lists `fromCli`, and the claims provider when `rayfin.yml`
+/// declares dynamic claims (here, when a `dynamic-claims` file is beside the functions).
+fn stand_in_cli(app: &Path, version: &str) -> PathBuf {
+    let cli = app.join("node_modules/@microsoft/rayfin-cli");
+    let utils = cli.join("dist/utils");
+    write(
+        &cli.join("package.json"),
+        &format!(
+            r#"{{"name": "@microsoft/rayfin-cli", "version": "{version}", "type": "module"}}"#
+        ),
+    );
+    write(
+        &utils.join("functions-metadata-generator.js"),
+        r#"
+export async function generateFunctionsMetadataFiles(dir, options) {
+  const functions = [
+    { functionName: 'fromCli', delegateParameters: [], contextAudiences: [], capabilities: ['sql'] },
+  ];
+  if (options.includeAuthClaims) {
+    functions.push({ functionName: 'rayfin_auth_claims', delegateParameters: [], contextAudiences: [], capabilities: [] });
+  }
+  options.onDiagnostic({ code: 'unverified-context-capability', severity: 'warning', message: 'm',
+    filePath: 'src/function_app.ts', line: 3, column: 7, functionName: 'fromCli' });
+  const runtimeMetadata = { schemaVersion: '3.0', functions };
+  return { runtimeMetadata, runtimeMetadataJson: JSON.stringify(runtimeMetadata, null, 2) };
+}
+"#,
+    );
+    write(
+        &utils.join("functions-ts-program.js"),
+        "export const createFunctionsProgram = () => null;\n",
+    );
+    write(
+        &utils.join("config-utils.js"),
+        "import fs from 'node:fs';\nimport path from 'node:path';\n\
+         export const loadRayfinConfig = (dir) => fs.existsSync(path.join(dir, 'dynamic-claims'))\n\
+         \x20 ? { services: { auth: { dynamicClaims: { enabled: true } } } } : {};\n",
+    );
+    write(
+        &utils.join("feature-flags.js"),
+        "export const shouldIncludeAuthClaims = (config) =>\n\
+         \x20 config.services?.auth?.dynamicClaims !== undefined;\n",
+    );
+    let typescript = cli.join("node_modules/typescript");
+    write(
+        &typescript.join("package.json"),
+        r#"{"name": "typescript", "version": "5.9.9", "main": "index.js"}"#,
+    );
+    write(
+        &typescript.join("index.js"),
+        "module.exports = { version: '5.9.9' };\n",
+    );
+    cli
+}
+
 #[tokio::test]
 async fn explorer_metadata_matches_the_cli() {
     let Some(explorer) = explorer() else {
@@ -180,7 +250,7 @@ async fn fixture_metadata_matches_the_cli() {
     assert!(!app.join("runtimemetadata.json").exists());
 
     let metadata = generated.metadata;
-    assert_eq!(metadata.validate(), Ok(()));
+    assert_eq!(metadata.validate(Worker::V1), Ok(()));
     assert_eq!(
         metadata.function_names().collect::<Vec<_>>(),
         [
@@ -244,7 +314,7 @@ async fn v2_metadata_recognizes_context_aliases_and_qualified_names() {
     )
     .await
     .unwrap();
-    generated.metadata.validate().unwrap();
+    generated.metadata.validate(Worker::V2).unwrap();
     for (name, audiences) in [
         ("aliased", vec![Audience::Fabric]),
         ("namespaced", vec![Audience::Sql]),
@@ -301,6 +371,154 @@ async fn upgrading_the_worker_refreshes_current_v1_metadata() {
         );
         assert_eq!(upgraded.audiences("namespaced"), [Audience::Sql]);
     }
+}
+
+#[tokio::test]
+async fn the_sdk_2_cli_generates_the_metadata_with_its_options() {
+    let Some(node) = node().await else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let app = fixture_app(dir.path());
+    set_worker_version(&app, "2.1.0");
+    stand_in_cli(&app, "2.1.0");
+    let cache = dir.path().join("cache");
+    let request = GenerateInput::new(&app);
+    let from_cli = |claims: bool| {
+        let function = |name: &str, capabilities: &[&str]| {
+            json!({"functionName": name, "delegateParameters": [], "contextAudiences": [],
+                   "capabilities": capabilities})
+        };
+        let mut functions = vec![function("fromCli", &["sql"])];
+        if claims {
+            functions.push(function("rayfin_auth_claims", &[]));
+        }
+        json!({"schemaVersion": "3.0", "functions": functions})
+    };
+
+    let generated = metadata::generate(&node, &request, &cache, sink())
+        .await
+        .unwrap();
+    assert_eq!(json(&generated.json), from_cli(false));
+    let warned: Vec<_> = generated
+        .diagnostics
+        .iter()
+        .map(|diagnostic| (diagnostic.function_name.as_str(), diagnostic.code.as_str()))
+        .collect();
+    assert_eq!(warned, [("fromCli", "unverified-context-capability")]);
+
+    fs::write(app.join("dynamic-claims"), "").unwrap();
+    let generated = metadata::generate(&node, &request, &cache, sink())
+        .await
+        .unwrap();
+    assert_eq!(json(&generated.json), from_cli(true));
+}
+
+/// The fixture app `tests/fixtures/apps/<name>` when its packages are installed.
+fn installed_app(name: &str) -> Option<PathBuf> {
+    let app = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/apps")
+        .join(name);
+    let installed = [
+        "@microsoft/rayfin-cli",
+        "@microsoft/fabric-user-data-functions",
+    ]
+    .iter()
+    .all(|package| {
+        app.join("node_modules")
+            .join(package)
+            .join("package.json")
+            .is_file()
+    });
+    if !installed {
+        eprintln!(
+            "skipped {name}: its packages are not installed (run `npm ci` in {})",
+            app.display()
+        );
+    }
+    installed.then_some(app)
+}
+
+#[tokio::test]
+async fn sdk_2_apps_keep_the_metadata_their_cli_writes() {
+    let Some(node) = node().await else {
+        return;
+    };
+    for name in ["sdk-v2", "sdk-v2-1"] {
+        let Some(app) = installed_app(name) else {
+            continue;
+        };
+        // Written as `rayfin dev` writes it. The fixture ignores the file, and commits the types
+        // the CLI writes with it.
+        let functions = app.join("rayfin").join("functions");
+        let generator =
+            app.join("node_modules/@microsoft/rayfin-cli/dist/utils/functions-types-generator.js");
+        let script = format!(
+            "const {{ pathToFileURL }} = await import('node:url');\n\
+             const {{ generateFunctionsTypes }} = await import(pathToFileURL({}).href);\n\
+             await generateFunctionsTypes({});\n",
+            json!(generator),
+            json!(functions)
+        );
+        let output = std::process::Command::new("node")
+            .args(["--input-type=module", "--eval", &script])
+            .current_dir(&functions)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let path = metadata::metadata_path(&functions);
+        let written = fs::read_to_string(&path).unwrap();
+        let modified = fs::metadata(&path).unwrap().modified().unwrap();
+
+        // No stamp vouches for a file the CLI wrote, so rayfin-local generates it again.
+        let cache = tempfile::tempdir().unwrap();
+        let fresh = metadata::ensure_fresh(&node, &functions, cache.path(), sink())
+            .await
+            .unwrap();
+        assert_eq!(fresh.schema_version, "3.0", "{name}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), written, "{name}");
+        assert_eq!(
+            fs::metadata(&path).unwrap().modified().unwrap(),
+            modified,
+            "{name}: rewritten"
+        );
+    }
+}
+
+#[tokio::test]
+async fn off_the_sdk_2_line_rayfin_local_generates_the_metadata() {
+    let Some((node, typescript)) = toolchain().await else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let app = fixture_app(dir.path());
+    let cli = stand_in_cli(&app, "2.1.0");
+    let cache = dir.path().join("cache");
+    let request = input(&app, &typescript);
+
+    // The 1.36 worker reads only what its own CLI writes.
+    let generated = metadata::generate(&node, &request, &cache, sink())
+        .await
+        .unwrap();
+    assert_eq!(generated.json, expected("udf-app.expected.json"));
+
+    set_worker_version(&app, "2.1.0");
+    stand_in_cli(&app, "1.36.2");
+    let own = metadata::generate(&node, &request, &cache, sink())
+        .await
+        .unwrap();
+    assert_eq!(own.metadata.schema_version, "2.0");
+    // A 2.x CLI without one of the functions its `generateFunctionsTypes` uses.
+    stand_in_cli(&app, "2.1.0");
+    fs::remove_file(cli.join("dist/utils/feature-flags.js")).unwrap();
+    let fallback = metadata::generate(&node, &request, &cache, sink())
+        .await
+        .unwrap();
+    assert_eq!(fallback.json, own.json);
 }
 
 #[tokio::test]
