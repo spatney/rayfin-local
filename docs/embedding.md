@@ -15,9 +15,9 @@ Anything else bumps it.
   "version": "0.2.0",
   "contract": 1,
   "sdk": {
-    "supported": ">=1.36.0-0 <1.37.0 || >=2.0.0-0 <2.1.0",
-    "tested": "2.0.0",
-    "testedVersions": ["1.36.2", "2.0.0"]
+    "supported": ">=1.36.0-0 <1.37.0 || >=2.0.0-0 <2.1.0 || >=2.1.0-0 <2.2.0",
+    "tested": "2.1.0",
+    "testedVersions": ["1.36.2", "2.0.0", "2.1.0"]
   }
 }
 ```
@@ -297,7 +297,7 @@ With `RAYFIN_LOCAL_CONTROL_TOKEN` set, the backend serves `{apiUrl}/.rayfin-loca
 | `DELETE /entities/{name}/rows` | | `{"deleted":12}`. 409 `rows-referenced` when other entities' rows still refer to them; the message says which, and how many. |
 | `POST /data/reset` | | `{"ok":true}`. Deletes every entity's rows, the local users and their sessions, and the stored files, without a restart; the app's page forgets its stored session when it loads again ([stale sessions](#stale-sessions)). The identity stays: a `user` identity's user is created again at its next automatic sign-in. |
 | `GET /storage` | | `{"folders":[{"name":"todo-attachments","displayName":"Attachments","files":2,"bytes":5120}, …]}`: the storage folders the app declares (`displayName` is the `@blob` class's name), in the model's order, then any folder the app no longer declares that still holds files (`displayName` `null`), by name. Before the storage service first starts, every folder is empty. |
-| `GET /storage/{folder}/files?offset=0&limit=50` | | `{"files":[file, …],"total":2}`: the folder's files in path order, regardless of its rules. A file is what `GET /api/storage/list` lists (`id`, `folder`, `path`, `name`, `size`, `contentType`, `etag`, `createdAt`, `updatedAt`, `lastAccessedAt`, `fields`, and `contentDisposition` and `cacheControl` when set) plus `ownerId`, the `sub` of the user who first uploaded it (`null` for anonymous uploads). `limit` is 1 to 500 (default 50); 400 for other values. 404 `folder-not-found` for a folder neither declared nor holding files. |
+| `GET /storage/{folder}/files?offset=0&limit=50` | | `{"files":[file, …],"total":2}`: the folder's files in path order, regardless of its rules. A file is what `GET /api/storage/list` lists without its `status` (`id`, `folder`, `path`, `name`, `size`, `contentType`, `etag`, `createdAt`, `updatedAt`, `lastAccessedAt`, `fields`, and `contentDisposition` and `cacheControl` when set) plus `ownerId`, the `sub` of the user who first uploaded it (`null` for anonymous uploads). `limit` is 1 to 500 (default 50); 400 for other values. 404 `folder-not-found` for a folder neither declared nor holding files. |
 | `GET /storage/{folder}/files/{path}` | | The file's bytes, with its `Content-Type`. `path` may be sent in segments (`a/b.png`) or as one escaped segment (`a%2Fb.png`). 404 `file-not-found`. |
 | `DELETE /storage/{folder}/files/{path}` | | `{"deleted":1}`. 404 `file-not-found`. |
 | `DELETE /storage/{folder}/files` | | `{"deleted":2}`: deletes every file in the folder. Uploads in progress finish as they would. 404 `folder-not-found`. |

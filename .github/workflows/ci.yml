@@ -64,6 +64,12 @@ jobs:
       - name: Typecheck the SDK 2.0 fixture
         run: npm run typecheck
         working-directory: tests/fixtures/apps/sdk-v2
+      - name: Install the SDK 2.1 fixture and Functions worker
+        run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: tests/fixtures/apps/sdk-v2-1
+      - name: Typecheck the SDK 2.1 fixture
+        run: npm run typecheck
+        working-directory: tests/fixtures/apps/sdk-v2-1
       - run: cargo test -p rl-model --test analyze_js
       - run: cargo test -p rl-functions --test metadata
       - run: cargo test -p rayfin-local --test host_contract

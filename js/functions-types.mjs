@@ -6,11 +6,11 @@
 // - with SDK 2.0, the dynamic auth claims contract, when the app declares one.
 //
 // It runs `generateFunctionsTypes(functionsDir)` from the CLI's
-// `dist/utils/functions-types-generator.js`, which the 1.36 and 2.0 CLIs have but don't export:
-// what it writes depends on the CLI's version, and no CLI command only generates these files.
-// That function also writes `runtimemetadata.json`, which rayfin-local generates itself for its
-// function host (`udf-metadata.mjs`; the 2.0 CLI writes schema 3.0, which rayfin-local doesn't
-// read), so this helper puts that file back as it was.
+// `dist/utils/functions-types-generator.js`, which the 1.36, 2.0 and 2.1 CLIs have but don't
+// export: what it writes depends on the CLI's version, and no CLI command only generates these
+// files. That function also writes `runtimemetadata.json`, which rayfin-local generates itself
+// for its function host (`udf-metadata.mjs`; the 2.0 and 2.1 CLIs write schema 3.0, which
+// rayfin-local doesn't read), so this helper puts that file back as it was.
 //
 // With `secretsOnly`, it runs only `ensureSecretsTypes(functionsDir)` from
 // `dist/utils/secrets-types-generator.js`, as `rayfin dev` does before it builds the functions: a

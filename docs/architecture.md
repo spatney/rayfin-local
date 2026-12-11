@@ -15,9 +15,9 @@ The app is unchanged: the SDK receives a different URL, and everything behind it
 
 ### Goals
 
-- **Unmodified apps.** Rayfin SDK 1.36.x and 2.0.x apps run with `rayfin-local serve`, without code or config changes.
+- **Unmodified apps.** Rayfin SDK 1.36.x, 2.0.x and 2.1.x apps run with `rayfin-local serve`, without code or config changes.
 - **Wire compatibility.** For every supported feature, the SDK sees the same status codes, headers, bodies and errors as from Fabric.
-  The real SDKs 1.36.2 and 2.0.0 are the oracles in tests.
+  The real SDKs 1.36.2, 2.0.0 and 2.1.0 are the oracles in tests.
 - **No Fabric dependency** for the core services: auth, data, functions and storage run entirely on the machine.
 - **Real data where needed.** Functions and connectors reach real Azure and Fabric resources, Fabric SQL databases included, with the developer's own identity.
 - **A fast inner loop.** Schema changes migrate the database live, functions rebuild and reload, and Vite hot-reloads the UI.
@@ -33,7 +33,7 @@ The app is unchanged: the SDK receives a different URL, and everything behind it
 ## Design principles
 
 1. **The SDK's wire contract is the specification.**
-   rayfin-local implements what `@microsoft/rayfin-*` 1.36.x and 2.0.x send and expect, not the internals of the Fabric services.
+   rayfin-local implements what `@microsoft/rayfin-*` 1.36.x, 2.0.x and 2.1.x send and expect, not the internals of the Fabric services.
    Where the SDK depends on a detail, such as 403 rather than 401 for a bad publishable key, or HTTP 200 envelopes for failed functions, rayfin-local reproduces it.
    The tests run the real SDK against rayfin-local.
 2. **Run the project's own packages instead of reimplementing them.**
@@ -353,7 +353,7 @@ With `--reuse-build`, an output folder that already holds it is served as it is,
 - **Types.** `src/types.ts` (the `AppFunctionsSchema` that types `client.functions.<name>.invoke(...)` in the frontend) and `src/secrets.generated.ts` (the secret names that type `ctx.Secrets`) are regenerated after the first build, after each source change and when the secrets change, as `rayfin dev` regenerates them.
   After the first build, that happens in the background once the host has loaded `runtimemetadata.json`: nothing waits for the types.
   As in `rayfin dev`, `src/secrets.generated.ts` is also regenerated before the first build, which fails on handlers that read `ctx.Secrets.<NAME>` without it.
-  `js/functions-types.mjs` runs the project's own Rayfin CLI's `generateFunctionsTypes`, whose output depends on the CLI's version, and puts `runtimemetadata.json` back as rayfin-local wrote it (the 2.0 CLI writes schema 3.0).
+  `js/functions-types.mjs` runs the project's own Rayfin CLI's `generateFunctionsTypes`, whose output depends on the CLI's version, and puts `runtimemetadata.json` back as rayfin-local wrote it (the 2.0 and 2.1 CLIs write schema 3.0).
   A failure leaves the files as they were, and is reported (`typesError` on the `functions` event, a `functions-types-failed` warning) until a generation succeeds.
   A generation that would change nothing is skipped: stamps in `.rayfin-local/cache` (`functions-types.stamp.json`, `functions-secrets.stamp.json`) remember what the last one read (the CLI, `rayfin/rayfin.yml` and `rayfin/.env`, the sources and the installed packages) and what the files held after it.
 - **Host.** `node function-host.mjs --entry <main>` runs in the functions folder, with the package's `local.settings.json` `Values` in its environment.

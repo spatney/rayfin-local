@@ -2,7 +2,7 @@
 
 This note is the design of rayfin-local's Category A connectors: `fabric-sqldatabase`, `fabric-warehouse` and `fabric-sqlanalytics`.
 It covers the contract the SDK expects, how the GraphQL schema derives from the connector's files, how rayfin-local finds and signs in to the database, and where it differs from Fabric.
-The sources of truth are the supported SDK 1.36 and 2.0 packages: `@microsoft/rayfin-connectors` (`dist/category-a/`), `@microsoft/rayfin-connector-fabric-graphql` (its `assets/docs/`), `@microsoft/rayfin-core` (`ConnectorSchemaAnalyzer`, `ConnectorConfigGenerator`) and `@microsoft/rayfin-cli` (`connector add`, `rayfin up connector apply`).
+The sources of truth are the supported SDK 1.36, 2.0 and 2.1 packages: `@microsoft/rayfin-connectors` (`dist/category-a/`), `@microsoft/rayfin-connector-fabric-graphql` (its `assets/docs/`), `@microsoft/rayfin-core` (`ConnectorSchemaAnalyzer`, `ConnectorConfigGenerator`) and `@microsoft/rayfin-cli` (`connector add`, `rayfin up connector apply`).
 
 ## Contents
 

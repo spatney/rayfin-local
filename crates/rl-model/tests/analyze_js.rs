@@ -202,7 +202,18 @@ fn analyze_js_loads_the_analyzer_where_sdk_1_37_moved_it() {
 
 #[test]
 fn analyze_js_supports_v2_data_storage_and_connector_metadata() {
-    let project = fixture_project().parent().unwrap().join("sdk-v2");
+    analyze_the_v2_fixture("sdk-v2", "2.0.0");
+}
+
+#[test]
+fn analyze_js_supports_v2_1_data_storage_and_connector_metadata() {
+    analyze_the_v2_fixture("sdk-v2-1", "2.1.0");
+}
+
+/// Analyzes the data, storage and SQL connector of the fixture `name`, which pins the SDK
+/// `version`.
+fn analyze_the_v2_fixture(name: &str, version: &str) {
+    let project = fixture_project().parent().unwrap().join(name);
     if !project.join("node_modules/@microsoft/rayfin-core").is_dir() {
         eprintln!("skipped: run `npm ci` in {}", project.display());
         return;
@@ -211,11 +222,12 @@ fn analyze_js_supports_v2_data_storage_and_connector_metadata() {
         eprintln!("skipped: Node.js was not found (set RAYFIN_LOCAL_NODE)");
         return;
     };
-    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join("rl-model-analyze-sdk-v2");
+    let scratch = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("rl-model-analyze-{name}"));
     let mut input = AnalyzeInput::for_project(&project, Dialect::Mssql, true);
     input.out_dir = scratch.join("compiled");
     let output = run(&node, &project, &input.to_json(), &scratch.join("data"));
     assert_eq!(output["ok"], true, "{output}");
+    assert_eq!(output["result"]["coreVersion"], version);
     let model = AppModel::from_analysis(&output["result"]).unwrap();
     let todo = model
         .entities

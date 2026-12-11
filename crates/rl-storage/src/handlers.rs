@@ -763,7 +763,7 @@ async fn list(
             )
         })
         .await??;
-    let mut body = json!({ "items": page.iter().map(Object::to_wire).collect::<Vec<_>>() });
+    let mut body = json!({ "items": page.iter().map(list_item).collect::<Vec<_>>() });
     if let Some(last) = page.last().filter(|_| more) {
         let id = URL_SAFE_NO_PAD.encode(&last.path);
         let expires = store::now_unix() + CONTINUATION_TTL_SECS;
@@ -773,6 +773,14 @@ async fn list(
             .into();
     }
     Ok(Json(body).into_response())
+}
+
+/// A list item with its lifecycle `status`, which SDK 2.1 reads. It is always `Active`: a
+/// delete removes the object before it answers, so no object is ever `Deleting`.
+fn list_item(object: &Object) -> Value {
+    let mut item = object.to_wire();
+    item["status"] = "Active".into();
+    item
 }
 
 fn continuation_path(signer: &Signer, token: &str) -> Result<String, ApiError> {

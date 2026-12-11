@@ -40,7 +40,7 @@ pub struct Folder {
 /// A page of a folder's files, in path order.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Files {
-    /// Each as `GET /api/storage/list` lists it, plus its `ownerId`.
+    /// Each as `GET /api/storage/list` lists it, without its `status` and with its `ownerId`.
     pub files: Vec<Value>,
     /// How many files the folder holds.
     pub total: u64,

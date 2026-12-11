@@ -142,7 +142,7 @@ impl Object {
         item
     }
 
-    /// A list item: the client's `StorageObjectRef` keys plus `fields`.
+    /// The client's `StorageObjectRef` keys plus `fields`: a list item without its `status`.
     pub(crate) fn to_wire(&self) -> Value {
         let mut wire = json!({
             "id": self.id,

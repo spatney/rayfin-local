@@ -439,6 +439,7 @@ async fn upload_list_download_and_delete_like_the_client() {
     assert_eq!(item["contentDisposition"], "attachment");
     assert_eq!(item["fields"], json!({ "team_id": "t1", "pages": 3 }));
     assert_eq!(item["etag"], format!("\"{HELLO_SHA256}\""));
+    assert_eq!(item["status"], "Active");
     assert!(list.json().get("continuation").is_none());
     // The read rule is `claims.sub eq item.owner_id`: other users see nothing.
     assert!(

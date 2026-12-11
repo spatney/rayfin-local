@@ -1,6 +1,6 @@
 # Differences from Fabric
 
-rayfin-local runs an unmodified Rayfin app (SDK 1.36.x or 2.0.x) against local stand-ins for the Rayfin services.
+rayfin-local runs an unmodified Rayfin app (SDK 1.36.x, 2.0.x or 2.1.x) against local stand-ins for the Rayfin services.
 It answers the SDK with the same routes, bodies, statuses and errors as Fabric wherever it can.
 This page lists where it can't, per SDK surface.
 
@@ -104,7 +104,7 @@ rayfin-local builds your functions package and runs it on your Node.js, with the
 | Upload, download, list and delete (`StorageFolderClient`) | Supported | The SDK's routes and answers, on files under `.rayfin-local/storage`. |
 | `@blob` folder rules and checks | Supported | `anonymous` and `authenticated` rules; checks compare strings case-insensitively, as Fabric's collation does. |
 | Signed URLs | Differs | They point at the backend (`/.rayfin-local/storage/…`), not Azure Blob Storage; the HMAC token in the URL is the credential. The default lifetime is 15 minutes. |
-| Long-running operations | Differs | Every step completes at once, so the first status poll already sees the result. |
+| Long-running operations | Differs | Every step completes at once, so the first status poll already sees the result. A deleted file is gone when the delete answers, so listed files are always `Active` (the `status` SDK 2.1 reads), never `Deleting`. |
 | Size limits | Differs | 25 MiB per file, the service's limit (a folder's `maxSize` can lower it), and 1 GiB for all files together. |
 
 ## Frontend and hosting
@@ -121,7 +121,7 @@ rayfin-local builds your functions package and runs it on your Node.js, with the
 | --- | --- | --- |
 | Deployment (`rayfin up`), Fabric items, workspaces and their permissions | Not supported | Nothing is deployed, and no Fabric item is created or changed. |
 | Workspace, item and tenant ids | Differs | Taken from `rayfin/.env` when the app was deployed, else generated. The app id and the publishable key (`pk-local-…`) are local. |
-| SDK versions | Differs | rayfin-local implements 1.36.x and 2.0.x, including prereleases; with another version, `serve` warns that behavior may differ. Before 1.36, apps with database policies (`@role` with `policy`) can't be analyzed, and `serve` says to upgrade. |
+| SDK versions | Differs | rayfin-local implements 1.36.x, 2.0.x and 2.1.x, including prereleases; with another version, `serve` warns that behavior may differ. Before 1.36, apps with database policies (`@role` with `policy`) can't be analyzed, and `serve` says to upgrade. |
 
 ## Local only
 

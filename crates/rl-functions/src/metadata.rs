@@ -1,6 +1,6 @@
 //! `runtimemetadata.json` for the functions package.
 //!
-//! Neither supported `@microsoft/fabric-user-data-functions` worker analyses source at runtime:
+//! No supported `@microsoft/fabric-user-data-functions` worker analyses source at runtime:
 //! `new UserDataFunctions()` reads `runtimemetadata.json` from the working directory (beside
 //! its default `srcRoot`, `./src`) and requires valid metadata for every invocation. We generate
 //! their common schema 2.x format. The function host runs in the
@@ -9,7 +9,8 @@
 //! changes; a stamp in the cache folder remembers which inputs it was generated from.
 //!
 //! `js/udf-metadata.mjs` generates it with the functions package's own TypeScript compiler,
-//! preserving the Rayfin CLI 1.36.2 output and canonicalizing context types for the 2.0 worker.
+//! preserving the Rayfin CLI 1.36.2 output and canonicalizing context types for the 2.0 and 2.1
+//! workers.
 
 mod model;
 

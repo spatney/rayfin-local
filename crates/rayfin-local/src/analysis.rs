@@ -874,15 +874,18 @@ mod tests {
         assert_eq!(sdk_note("1.36.0-alpha.1917"), None);
         assert_eq!(sdk_note("2.0.0"), None);
         assert_eq!(sdk_note("2.0.0-beta.1"), None);
+        assert_eq!(sdk_note("2.1.0"), None);
+        assert_eq!(sdk_note("2.1.0-beta.0"), None);
         assert_eq!(
             sdk_note("1.34.0").as_deref(),
             Some(
                 "This app uses @microsoft/rayfin-core 1.34.0; rayfin-local implements SDK \
-                 1.36 or 2.0. Upgrade the app's @microsoft/rayfin-* packages to 1.36 or 2.0."
+                 1.36, 2.0 or 2.1. Upgrade the app's @microsoft/rayfin-* packages to 1.36, 2.0 \
+                 or 2.1."
             )
         );
         assert!(!sdk_note("1.37.1").unwrap().contains("Upgrade"));
-        assert!(sdk_note("2.1.0-alpha").is_some());
+        assert!(sdk_note("2.2.0-alpha.2336").is_some());
     }
 
     /// A project with `rayfin.yml` and the files given (path, contents).

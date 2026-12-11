@@ -21,7 +21,7 @@ use crate::policy::PolicyExpr;
 pub enum ModelError {
     #[error(
         "the schema analysis output is malformed ({0}); this @microsoft/rayfin-core version may \
-         not be supported by rayfin-local (it targets 1.36.x)"
+         not be supported by rayfin-local (it implements 1.36.x, 2.0.x and 2.1.x)"
     )]
     Malformed(String),
     #[error("entity `{entity}`: {message}")]

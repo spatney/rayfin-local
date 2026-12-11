@@ -11,13 +11,13 @@ pub const CLIENT_PACKAGE: &str = "@microsoft/rayfin-client";
 /// Entities, analysis and the shared runtime; every Rayfin project depends on it.
 pub const CORE_PACKAGE: &str = "@microsoft/rayfin-core";
 /// The newest SDK line rayfin-local implements (`major`, `minor`).
-pub const SUPPORTED_SDK_VERSION: (u64, u64) = (2, 0);
+pub const SUPPORTED_SDK_VERSION: (u64, u64) = (2, 1);
 /// The SDK lines rayfin-local implements, oldest first.
-pub const SUPPORTED_SDK_VERSIONS: &[(u64, u64)] = &[(1, 36), SUPPORTED_SDK_VERSION];
+pub const SUPPORTED_SDK_VERSIONS: &[(u64, u64)] = &[(1, 36), (2, 0), SUPPORTED_SDK_VERSION];
 /// The newest SDK version exercised by the integration tests.
-pub const TESTED_SDK_VERSION: &str = "2.0.0";
+pub const TESTED_SDK_VERSION: &str = "2.1.0";
 /// The SDK versions exercised by the integration tests.
-pub const TESTED_SDK_VERSIONS: &[&str] = &["1.36.2", TESTED_SDK_VERSION];
+pub const TESTED_SDK_VERSIONS: &[&str] = &["1.36.2", "2.0.0", TESTED_SDK_VERSION];
 
 const RAYFIN_PACKAGE_PREFIX: &str = "@microsoft/rayfin-";
 
@@ -190,7 +190,7 @@ fn installed_version(dir: &Path) -> Option<String> {
     manifest.version
 }
 
-/// Whether a version (or a range such as `^2.0.0`) is in a supported SDK line.
+/// Whether a version (or a range such as `^2.1.0`) is in a supported SDK line.
 pub fn is_supported_sdk_version(version: &str) -> bool {
     major_minor(version).is_some_and(|version| SUPPORTED_SDK_VERSIONS.contains(&version))
 }
@@ -204,13 +204,17 @@ pub fn supported_sdk_range() -> String {
         .join(" || ")
 }
 
-/// The supported SDK lines, such as `1.36 or 2.0`.
+/// The supported SDK lines, such as `1.36, 2.0 or 2.1`.
 pub fn supported_sdk_line() -> String {
-    SUPPORTED_SDK_VERSIONS
+    let lines: Vec<String> = SUPPORTED_SDK_VERSIONS
         .iter()
         .map(|(major, minor)| format!("{major}.{minor}"))
-        .collect::<Vec<_>>()
-        .join(" or ")
+        .collect();
+    match lines.as_slice() {
+        [] => String::new(),
+        [only] => only.clone(),
+        [others @ .., last] => format!("{} or {last}", others.join(", ")),
+    }
 }
 
 fn major_minor(version: &str) -> Option<(u64, u64)> {
@@ -271,13 +275,20 @@ mod tests {
             "2.0.0-beta.0",
             "^2.0.0",
             "~2.0.0",
+            "2.1.0",
+            "2.1.3",
+            "2.1.0-alpha.2311",
+            "2.1.0-beta.0",
+            "^2.1.0",
+            "~2.1.0",
         ] {
             assert!(is_supported_sdk_version(version), "{version}");
         }
         for version in [
             "1.37.0",
             "1.3.6",
-            "2.1.0-alpha",
+            "2.2.0",
+            "2.2.0-alpha.2336",
             "2.36.0",
             "3.0.0",
             "latest",
@@ -288,11 +299,12 @@ mod tests {
     }
 
     #[test]
-    fn the_supported_range_covers_both_sdk_lines() {
+    fn the_supported_range_and_line_cover_every_sdk_line() {
         assert_eq!(
             supported_sdk_range(),
-            ">=1.36.0-0 <1.37.0 || >=2.0.0-0 <2.1.0"
+            ">=1.36.0-0 <1.37.0 || >=2.0.0-0 <2.1.0 || >=2.1.0-0 <2.2.0"
         );
+        assert_eq!(supported_sdk_line(), "1.36, 2.0 or 2.1");
         for version in TESTED_SDK_VERSIONS {
             assert!(is_supported_sdk_version(version), "{version}");
         }

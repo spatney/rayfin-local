@@ -261,7 +261,7 @@ fn installed_packages_beat_declared_ones() {
 
 #[test]
 fn installed_v2_packages_do_not_warn() {
-    for version in ["2.0.0-beta.1", "2.0.0"] {
+    for version in ["2.0.0-beta.1", "2.0.0", "2.1.0-beta.0", "2.1.0"] {
         let (_temp, root) = project_dir(&[
             ("rayfin/rayfin.yml", MINIMAL),
             (

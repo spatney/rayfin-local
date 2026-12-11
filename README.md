@@ -6,7 +6,7 @@
 Even `rayfin dev` keeps that backend in Fabric, so before you can run anything you need a workspace, a capacity and a deployed app backend.
 
 `rayfin-local` runs that backend locally instead.
-It answers the same requests as the Fabric backend, so your Rayfin SDK 1.36 or 2.0 app runs unchanged:
+It answers the same requests as the Fabric backend, so your Rayfin SDK 1.36, 2.0 or 2.1 app runs unchanged:
 
 ```sh
 cd my-rayfin-app
@@ -127,8 +127,8 @@ flowchart LR
 | Passwordless sign-in, email verification, password-reset email | No | |
 | GraphQL introspection | No | |
 
-rayfin-local implements the contracts of `@microsoft/rayfin-*` 1.36.x and 2.0.x, including 2.0's `RayfinClient.create()` with explicit auth adapters and service factories.
-Compatibility fixtures use the real 1.36.2 and 2.0.0 SDKs, including the Functions worker.
+rayfin-local implements the contracts of `@microsoft/rayfin-*` 1.36.x, 2.0.x and 2.1.x, including the 2.x `RayfinClient.create()` with explicit auth adapters and service factories.
+Compatibility fixtures use the real 1.36.2, 2.0.0 and 2.1.0 SDKs, including the Functions worker.
 [docs/differences.md](docs/differences.md) lists every difference from Fabric.
 
 ## Install
@@ -506,7 +506,7 @@ Run `rayfin-local doctor` first: it checks what `serve` needs and says what to f
   Otherwise, run `npx rayfin connector invoke <connector> executeQuery --file query.json` once in a terminal in the project folder, with `{"query": "EVALUATE {1}"}` in `query.json`, and finish signing in in the browser it opens; or ask a tenant administrator to consent to the Rayfin CLI app (`2f844663-8e82-4a34-8b65-09d9d14b0fb6`) for Power BI Service.
   If it still fails, check that your account can query the model (Build permission) in the model's tenant.
 - **"… is not a supported SDK".**
-  rayfin-local implements the wire contracts of `@microsoft/rayfin-*` 1.36.x and 2.0.x, including their prereleases; with another version, behavior may differ from Fabric.
+  rayfin-local implements the wire contracts of `@microsoft/rayfin-*` 1.36.x, 2.0.x and 2.1.x, including their prereleases; with another version, behavior may differ from Fabric.
   Before 1.36, `@microsoft/rayfin-core` can't describe database policies to rayfin-local, so apps with `@role` policies fail to analyze: upgrade the app's packages to a supported SDK line.
 - **"Cannot find type definition file for …" (TS2688) when the entities are analyzed.**
   TypeScript also loads the `@types` packages in the `node_modules` of every parent folder; set `"types"` (or `"typeRoots"`) in `rayfin/tsconfig.json`, or remove the stray folder the message names.

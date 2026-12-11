@@ -2,7 +2,8 @@
 //! `serve --json`, and a `serve --json` of the fixture app from its start to the end of stdin.
 //!
 //! Serving needs Node.js and the fixtures' npm packages (`npm ci` in
-//! `tests/fixtures/apps/basic` and `sdk-v2`); without them it prints a note and passes.
+//! `tests/fixtures/apps/basic`, `sdk-v2` and `sdk-v2-1`); without them it prints a note and
+//! passes.
 
 use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -223,8 +224,20 @@ fn fixture_with_packages(name: &str, packages: &[&str]) -> Option<PathBuf> {
 
 #[test]
 fn serves_the_v2_sdk_with_explicit_auth_and_services() {
+    smoke_the_composed_client("sdk-v2", "2.0.0");
+}
+
+#[test]
+fn serves_the_v2_1_sdk_with_explicit_auth_and_services() {
+    smoke_the_composed_client("sdk-v2-1", "2.1.0");
+}
+
+/// Serves the fixture `name`, which pins the SDK `version`, and runs its `smoke.mjs`: the
+/// composed client (`RayfinClient.create()` with an auth adapter and service factories) through
+/// Vite.
+fn smoke_the_composed_client(name: &str, version: &str) {
     let Some(project) = fixture_with_packages(
-        "sdk-v2",
+        name,
         &[
             "@microsoft/rayfin-core",
             "@microsoft/rayfin-client",
@@ -252,6 +265,7 @@ fn serves_the_v2_sdk_with_explicit_auth_and_services() {
         &[],
     );
     let ready = serve.until("ready", Duration::from_secs(300));
+    assert_eq!(ready["sdk"]["version"], version, "{}", serve.report());
     assert_eq!(ready["sdk"]["supported"], true, "{}", serve.report());
     assert_eq!(ready["features"]["functions"]["enabled"], true, "{ready}");
     assert!(
@@ -262,7 +276,7 @@ fn serves_the_v2_sdk_with_explicit_auth_and_services() {
         "{}",
         serve.report()
     );
-    // The 2.0 CLI generates the functions' types as the fixture has them.
+    // The fixture's own CLI generates the functions' types as the fixture has them.
     assert!(
         serve
             .seen
@@ -293,7 +307,7 @@ fn serves_the_v2_sdk_with_explicit_auth_and_services() {
     assert_eq!(status.code(), Some(0), "{}", serve.report());
     assert!(
         output.status.success(),
-        "SDK 2 smoke failed:\n{}\n{}\n{}",
+        "{name} smoke failed:\n{}\n{}\n{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
         serve.report()

@@ -1,13 +1,13 @@
-// Generates `runtimemetadata.json` for Rayfin 1.36 and 2.0 functions packages.
+// Generates `runtimemetadata.json` for Rayfin 1.36, 2.0 and 2.1 functions packages.
 //
-// Neither worker parses source at runtime: `new UserDataFunctions()` reads
+// No supported worker parses source at runtime: `new UserDataFunctions()` reads
 // `<cwd>/runtimemetadata.json` (schema 2.0), which lists every
 // `udf.func(...)` registration with its delegate parameters and the audiences declared on its
 // `RayfinContext<Schema, Audiences>` annotation. Type arguments are erased by the compiler, so the
 // audiences can only come from a build-time pass with the TypeScript type checker.
 //
-// The 1.36 output matches its CLI byte for byte. The 2.0 worker also accepts schema 2.0,
-// but requires resolved context aliases to be emitted as `RayfinContext`.
+// The 1.36 output matches its CLI byte for byte. The 2.0 and 2.1 workers also accept schema 2.0,
+// but require resolved context aliases to be emitted as `RayfinContext`.
 // The source analysis follows the CLI's rules:
 // - A TypeScript program from the package's `tsconfig.json`, created with the package's own
 //   `typescript`. Without a usable tsconfig, each `src/**/*.ts` file is parsed on its own and the
