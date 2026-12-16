@@ -16,12 +16,13 @@ use rl_tokens::TokenSource;
 use serde_json::{Map, Value, json};
 
 use crate::{
-    ConnectorDef, ConnectorsConfig, SqlKind,
+    ConnectorDef, ConnectorsConfig, FABRIC_IQ, FABRIC_SEMANTIC_MODEL, SqlKind,
+    fabric_iq::{self, FabricIq},
+    has_invoke_route,
     semantic_model::{self, PowerBi, Target},
     sql::SqlConnectors,
 };
 
-const FABRIC_SEMANTIC_MODEL: &str = "fabric-semanticmodel";
 const EXECUTE_QUERY: &str = "executeQuery";
 
 struct Connectors {
@@ -30,6 +31,7 @@ struct Connectors {
     tokens: Arc<dyn TokenSource>,
     /// `Err` holds why Power BI can't be called (a bad base URL); every query answers it.
     power_bi: Result<PowerBi, String>,
+    fabric_iq: Result<FabricIq, &'static str>,
     /// Category A connectors (`/connectors/<name>/graphql`).
     sql: SqlConnectors,
 }
@@ -52,6 +54,7 @@ pub(crate) fn router(
     if let Err(problem) = &power_bi {
         tracing::error!("{problem}");
     }
+    let fabric_iq = FabricIq::new(config.fabric_iq_endpoint, config.fabric_iq_scope);
     for connector in &config.connectors {
         if !crate::runs_locally(&connector.kind) {
             tracing::info!(
@@ -63,6 +66,10 @@ pub(crate) fn router(
             && let Err(problem) = Target::of(connector)
         {
             tracing::warn!(connector = %connector.name, "{problem}");
+        } else if connector.kind == FABRIC_IQ
+            && let Err(problem) = fabric_iq::validate_connector(connector)
+        {
+            tracing::warn!(connector = %connector.name, "{problem}");
         }
     }
     let sql = SqlConnectors::new(config.sql, &config.connectors, Arc::clone(&tokens));
@@ -71,6 +78,7 @@ pub(crate) fn router(
         callers,
         tokens,
         power_bi,
+        fabric_iq,
         sql,
     });
     Router::new()
@@ -107,7 +115,7 @@ async fn invoke(
             ),
         );
     }
-    if connector.kind != FABRIC_SEMANTIC_MODEL {
+    if !has_invoke_route(&connector.kind) {
         return not_supported(&connector.kind);
     }
     let (operation, input) = match parse_invoke_body(&body) {
@@ -117,8 +125,22 @@ async fn invoke(
     if let Some(refusal) = operation_refusal(connector, &operation) {
         return refusal;
     }
-    if runs_as_signed_in_user(connector, true) && !caller.is_authenticated() {
+    if !caller.is_authenticated()
+        && (connector.kind == FABRIC_IQ || runs_as_signed_in_user(connector, true))
+    {
         return session_required(connector);
+    }
+    if connector.kind == FABRIC_IQ {
+        return match fabric_iq::validate_connector(connector)
+            .and(state.fabric_iq.as_ref().map_err(|e| *e))
+        {
+            Ok(iq) => iq.execute(state.tokens.as_ref(), &input).await,
+            Err(problem) => service_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "CONNECTOR_MISCONFIGURED",
+                problem.to_owned(),
+            ),
+        };
     }
     execute_query(&state, connector, &input).await
 }
@@ -188,12 +210,13 @@ async fn graphql(
     };
     match state.find(&name) {
         None => connector_not_found(&state, &name),
-        Some(connector) if connector.kind == FABRIC_SEMANTIC_MODEL => service_error(
+        Some(connector) if has_invoke_route(&connector.kind) => service_error(
             StatusCode::NOT_FOUND,
             "CONNECTOR_NOT_FOUND",
             format!(
-                "Connector '{name}' is a fabric-semanticmodel connector, which has no GraphQL \
-                 endpoint; call its operations, for example client.connectors.{name}.executeQuery()."
+                "Connector '{name}' is a {} connector, which has no GraphQL \
+                 endpoint; call its operations, for example client.connectors.{name}.executeQuery().",
+                connector.kind
             ),
         ),
         Some(connector) => match state.sql.graphql(&name, &caller, &body).await {
@@ -221,6 +244,19 @@ fn parse_invoke_body(body: &[u8]) -> Result<(String, Value), String> {
 /// Why `requested` can't run: it must be declared in `rayfin.yml` (all of the type's when none
 /// are), matched case-insensitively as `rayfin connector invoke` does, and be one the type has.
 fn operation_refusal(connector: &ConnectorDef, requested: &str) -> Option<Response> {
+    if connector.kind == FABRIC_IQ {
+        return (requested != EXECUTE_QUERY || connector.operations != [EXECUTE_QUERY]).then(
+            || {
+                service_error(
+                    StatusCode::BAD_REQUEST,
+                    "OPERATION_NOT_ALLOWED",
+                    "Fabric IQ requires the literal operation `executeQuery` in rayfin/rayfin.yml \
+                 and in the request; `all` isn't supported."
+                        .to_owned(),
+                )
+            },
+        );
+    }
     let declared: Vec<&str> = if connector.operations.is_empty() {
         vec![EXECUTE_QUERY]
     } else {

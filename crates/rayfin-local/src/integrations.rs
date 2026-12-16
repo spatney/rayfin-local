@@ -271,9 +271,8 @@ pub async fn connector_models(ctx: &ServeContext<'_>) -> HashMap<String, SqlConn
 }
 
 /// `POST /connector-invoke/<name>` and `POST /connectors/<name>/graphql`: the `connectors:` of
-/// `rayfin.yml`, queried with the developer's Power BI token (semantic models) or over their
-/// Fabric SQL source with the developer's Entra token (Category A connectors, whose entities
-/// `models` has from [`connector_models`]).
+/// `rayfin.yml`, queried as the developer through Power BI, Fabric IQ or their Fabric SQL source
+/// (Category A connectors, whose entities `models` has from [`connector_models`]).
 pub fn connectors_router(
     ctx: &ServeContext<'_>,
     models: HashMap<String, SqlConnectorModel>,
@@ -291,6 +290,7 @@ pub fn connectors_router(
         connectors: connector_defs(&ctx.project.config().connectors),
         powerbi_base_url: powerbi_base_url.to_owned(),
         powerbi_scope: ctx.broker.scope_for(Audience::PowerBi),
+        fabric_iq_scope: ctx.broker.scope_for(Audience::Fabric),
         sql: SqlConnectorsConfig {
             models,
             fabric_scope: ctx.broker.scope_for(Audience::Fabric),
@@ -298,6 +298,7 @@ pub fn connectors_router(
             cache_dir: Some(ctx.state.cache_dir()),
             ..SqlConnectorsConfig::default()
         },
+        ..ConnectorsConfig::default()
     };
     rl_connectors::router(config, ctx.callers(), ctx.tokens())
 }

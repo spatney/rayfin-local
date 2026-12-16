@@ -66,6 +66,7 @@ They print a `skipped: …` note and pass when Node.js or the packages they need
 | --- | --- | --- |
 | `rl-graphql` `tests/sdk.rs` | The SDK's data client against the GraphQL API, signed in through `rl-auth`, on the reference app's model. | The SDK |
 | `rl-connectors` `tests/sdk_decode.rs` | The SDK's `fabricSemanticModel()` through rayfin-local, compared with its direct path to the same mock Power BI. | The SDK |
+| `rl-connectors` `tests/fabric_iq.rs` | The SDK's `assistant.ask()` against a mock Fabric IQ service, including history, task progress and cancellation. | `npm ci` in `tests/fixtures/apps/sdk-v2-1` or `RAYFIN_FABRIC_IQ_SDK` pointing to a project with the matching Rayfin 2.x client, connectors and Fabric IQ packages installed. |
 | `rl-storage` `tests/sdk.rs` | The SDK's `StorageFolderClient` against the storage routes. | `npm install` in `crates/rl-storage/tests/sdk` |
 | `rl-model` `tests/analyze_js.rs` | Golden 1.36 analysis, plus SDK 2.0 and 2.1 data, storage and mapped SQL-connector permissions. | `npm ci` in `tests/fixtures/apps/basic`, `tests/fixtures/apps/connectors`, `tests/fixtures/apps/sdk-v2` and `tests/fixtures/apps/sdk-v2-1` |
 | `rl-connectors` `tests/sql_sdk.rs` | The SDK's Category A connector client (`createConnectorsApi` with the entity classes, for a SQL database, a Warehouse and a SQL analytics endpoint) through rayfin-local on a real SQL Server. | `npm install` in `tests/fixtures/apps/connectors`, and [SQL Server](#sql-server-tests) |
@@ -123,6 +124,7 @@ Run them explicitly; they print no tokens and no identity.
 | `cargo test -p rl-auth --test entra_smoke -- --ignored --nocapture` | The Entra exchange with your real Power BI token. |
 | `cargo test -p rl-tokens --test smoke -- --ignored --nocapture` | Tokens from your Azure CLI. |
 | `cargo test -p rl-connectors --test real_power_bi -- --ignored --nocapture` | A query against the reference app's semantic model in the real Power BI, as you. |
+| `cargo test -p rl-connectors --test fabric_iq real_fabric_iq_discovery -- --ignored` | With the SDK fixture and your Azure CLI sign-in, checks whether Fabric IQ offers `AskPowerBI`. Does not query a report or model. |
 | `cargo test -p rl-connectors --test real_fabric_sql -- --ignored --nocapture` | A read-only query of `INFORMATION_SCHEMA.TABLES` in a real Fabric SQL database, as you; `RAYFIN_LOCAL_REAL_SQL="<workspace id>;<item id>[;<connector type>]"` picks the item. |
 | `cargo test -p rl-functions --test invoke -- --ignored` | The reference app's functions with your tokens. |
 | `cargo test -p rl-project --test rayfin_yml -- --ignored --nocapture` | Parsing every app's `rayfin.yml` in the `fabric-apps` repository (`RAYFIN_APPS_DIR` points at its `apps` folder). |

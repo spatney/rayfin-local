@@ -132,7 +132,7 @@ docs/              this document, differences.md, development.md, embedding.md
 | `rl-auth` | `/api/auth/v1/*`, JWKS, runtime settings, the sign-in portal, the Entra exchange; implements `CallerResolver`. | `rl-model`, `rl-db`, `rl-tokens` |
 | `rl-tokens` | `TokenSource` and `TokenBroker`: Azure tokens for the developer; `Audience` scopes. | `rl-node` |
 | `rl-functions` | Functions build and watch, `runtimemetadata.json`, the generated types (`types.ts`), the Node function host, `/functions/<name>/invoke`. | `rl-model`, `rl-node`, `rl-tokens` |
-| `rl-connectors` | `/connector-invoke/<name>`: `fabric-semanticmodel` through Power BI; `/connectors/<name>/graphql`: SQL connectors over their Fabric items (TDS); 501 for other types. | `rl-model`, `rl-tokens`, `rl-graphql` |
+| `rl-connectors` | `/connector-invoke/<name>`: Power BI semantic models and Fabric IQ; `/connectors/<name>/graphql`: SQL connectors over their Fabric items (TDS); 501 for other types. | `rl-model`, `rl-tokens`, `rl-graphql` |
 | `rl-storage` | `/api/storage/*` on the local file system, with `@blob` folder rules. | `rl-model`, `rl-db` |
 | `rl-frontend` | The app's Vite dev server or static build, with the local Rayfin environment. | `rl-node` |
 | `rl-server` | Router composition: `/rayfin.config.json`, CORS, publishable-key and Host checks, static hosting; `RouterHandle`, which live reload swaps routers through. | |
@@ -403,6 +403,12 @@ Like the SDK since 2.0, it queries the model's own route (`/v1.0/myorg/datasets/
 Power BI refuses `executeDaxQueries` to tokens without a dataset scope (Azure CLI tokens), so those queries go to `executeQueries` and come back in the JSON envelope the SDK also accepts, with each column's type read from its values, as `executeQueries` sends none.
 When Power BI turns the token down altogether (401), the query is retried once with another sign-in's token (`TokenSource::another_token`, below); a 401 that remains has a hint that says how to consent to the Rayfin CLI querying Power BI.
 Failures come back in the envelope the SDK's normalizer reads, so the app sees the same `QueryError`s as on Fabric.
+
+For `fabriciqmcp`, each `executeQuery` carries one MCP request from the Rayfin 2.x SDK.
+The app user must sign in. The backend sends only the JSON-RPC message, the SDK's routing and conversation metadata and the required transport headers to Microsoft's Fabric IQ endpoint, using the developer's `Fabric` token.
+The SDK's routing selects the toolset with `AskPowerBI`, unlike the default Fabric IQ toolset.
+The reply is a JSON envelope containing the upstream status, selected response headers and the complete JSON or event-stream body as text (5 MiB including the envelope).
+The backend never replays requests, even on a 401. The SDK manages history, polling and cancellation.
 
 SQL connectors (`fabric-sqldatabase`, `fabric-warehouse`, `fabric-sqlanalytics`) answer `/connectors/<name>/graphql` with the GraphQL API `rayfin up` would deploy for their entity classes:
 

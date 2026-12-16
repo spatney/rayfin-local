@@ -71,6 +71,7 @@ jobs:
         run: npm run typecheck
         working-directory: tests/fixtures/apps/sdk-v2-1
       - run: cargo test -p rl-model --test analyze_js
+      - run: cargo test -p rl-connectors --test fabric_iq
       - run: cargo test -p rl-functions --test metadata
       - run: cargo test -p rayfin-local --test host_contract
 

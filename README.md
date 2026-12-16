@@ -120,6 +120,7 @@ flowchart LR
 | Functions, `ctx.getDataClient()`, secrets | Yes | Rebuilt and reloaded when the sources change, and their generated types regenerated. |
 | Function connections (`ctx.Tokens.ADO`, `.AzureAI`, `.Fabric`, `.Sql`, `.Storage`) | As you | Tokens for your own Azure account, not the app's identity. |
 | `fabric-semanticmodel` connectors | As you | Real Power BI queries with your token. |
+| `fabriciqmcp` connectors (Rayfin 2.x) | As you | Ask about Power BI data through the real Fabric IQ service without deploying the app. Requires a signed-in app user and your access to the item. |
 | SQL connectors (`fabric-sqldatabase`, `fabric-warehouse`, `fabric-sqlanalytics`) | As you | The real Fabric database, queried and written as you, with your entities' `@role` grants and policies; aggregations don't run yet. See [docs/sql-connectors.md](docs/sql-connectors.md). |
 | Storage (`@blob` folders) | Yes | Files on disk, with the folders' rules. |
 | Static hosting | Yes | `serve --static` builds the app once and serves it from the backend. |
@@ -225,7 +226,7 @@ Its port is remembered per project; when it is busy, rayfin-local takes the next
 | `/api/projectRuntimeSettings` | The auth settings from `rayfin.yml`. |
 | `/graphql` | The data API. |
 | `/functions/<name>/invoke` | Your functions. |
-| `/connector-invoke/<name>` | Your semantic-model connectors. |
+| `/connector-invoke/<name>` | Your semantic-model and Fabric IQ connectors. |
 | `/connectors/<name>/graphql` | Your SQL connectors' entities. |
 | `/api/storage/*` | Storage. |
 | `/.rayfin-local/portal` | The local "Sign in with Fabric" page. |
@@ -273,6 +274,7 @@ Locally, all of them run as **you, the developer**:
 
 - `ctx.Tokens.<Audience>` in functions (`Sql`, `Storage`, `Fabric`, `AzureAI`, `ADO`) holds a token for your account.
 - `fabric-semanticmodel` connectors query Power BI with your token (the app user must still be signed in).
+- `fabriciqmcp` connectors send questions and their conversation history to Fabric IQ with your `Fabric` token. Use the [Rayfin Fabric IQ connector](https://rayfin.ai/docs/connectors/fabric-iq) as written, including `fabricIqMcp()` and `assistant.ask(artifactId, messages)`. Changing the local test user doesn't change which Power BI data you can read.
 - SQL connectors find their Fabric item with your `Fabric` token and sign in to its database with your `Sql` token, even for `auth: application` connectors; your entities' `@role` grants and policies still apply to the app's signed-in user.
 
 A function or query can therefore reach exactly what your account can reach.
@@ -294,7 +296,7 @@ Each audience has a default scope, which `[tokens.scopes]` in `rayfin-local.toml
 | --- | --- |
 | `Sql` (functions, SQL connectors) | `https://database.windows.net/.default` |
 | `Storage` | `https://storage.azure.com/.default` |
-| `Fabric` (functions, finding SQL connectors' databases) | `https://api.fabric.microsoft.com/.default` |
+| `Fabric` (functions, Fabric IQ, finding SQL connectors' databases) | `https://api.fabric.microsoft.com/.default` |
 | `AzureAI` | `https://ai.azure.com/.default` |
 | `ADO` | `499b84ac-1321-427f-aa17-267ca6975798/.default` |
 | `PowerBI` (connectors, "Continue as") | `https://analysis.windows.net/powerbi/api/.default` |

@@ -13,6 +13,7 @@
   "dependencies": {
     "@microsoft/rayfin-auth": "2.1.0",
     "@microsoft/rayfin-client": "2.1.0",
+    "@microsoft/rayfin-connector-fabric-iq-mcp": "2.1.0",
     "@microsoft/rayfin-connectors": "2.1.0",
     "@microsoft/rayfin-core": "2.1.0",
     "@microsoft/rayfin-data": "2.1.0",
